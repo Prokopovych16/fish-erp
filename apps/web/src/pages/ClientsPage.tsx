@@ -374,6 +374,9 @@ function ClientModal({ client, onClose }: { client?: Client; onClose: () => void
   const [contractNumber, setContractNumber] = useState((client as any)?.contractNumber || '');
   const [bankAccount, setBankAccount] = useState((client as { bankAccount?: string })?.bankAccount || '');
   const [groupId, setGroupId] = useState(client?.groupId || '');
+  const [paymentDelayDays, setPaymentDelayDays] = useState<string>(
+    (client as any)?.paymentDelayDays != null ? String((client as any).paymentDelayDays) : '',
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -384,9 +387,11 @@ function ClientModal({ client, onClose }: { client?: Client; onClose: () => void
 
   const handleSave = async () => {
     if (!name.trim()) return setError('Вкажіть назву клієнта');
+    const delayNum = paymentDelayDays.trim() === '' ? null : parseInt(paymentDelayDays, 10);
+    if (delayNum !== null && (isNaN(delayNum) || delayNum < 0)) return setError('Відтермінування — ціле число днів');
     setLoading(true); setError('');
     try {
-      const payload = { name, edrpou, address, contact, contractNumber, bankAccount, groupId: groupId || null };
+      const payload = { name, edrpou, address, contact, contractNumber, bankAccount, groupId: groupId || null, paymentDelayDays: delayNum };
       if (client) {
         await api.patch(`/clients/${client.id}`, payload);
       } else {
@@ -421,6 +426,14 @@ function ClientModal({ client, onClose }: { client?: Client; onClose: () => void
                 placeholder={f.placeholder} />
             </div>
           ))}
+          <div>
+            <label className="block text-xs font-medium text-gray-600 mb-1">Відтермінування оплати, днів</label>
+            <input type="number" min="0" step="1" value={paymentDelayDays}
+              onChange={(e) => setPaymentDelayDays(e.target.value)} onWheel={(e) => e.currentTarget.blur()}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="Не контролювати" />
+            <p className="text-[10px] text-gray-400 mt-1">Якщо вказано — в актах звірки підсвічуються прострочені накладні</p>
+          </div>
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1">Група компанії (необов'язково)</label>
             <select value={groupId} onChange={e => setGroupId(e.target.value)}

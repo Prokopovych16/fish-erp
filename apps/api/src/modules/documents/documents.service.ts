@@ -1155,6 +1155,7 @@ export class DocumentsService {
     from: string;
     to: string;
     form?: string;
+    fopName?: string | null;
   }): Promise<Buffer> {
     const rows = data.rows
       .map(
@@ -1232,7 +1233,7 @@ export class DocumentsService {
   .summary-footer td { font-weight: bold; background: #e8f5e9; border-top: 2px solid #388e3c; }
 </style></head><body>
 <h2>Реєстр реалізації товару</h2>
-<p class="subtitle">Період: ${periodFrom} — ${periodTo} · ${formLabel} · ${data.rows.length} накладних</p>
+<p class="subtitle">Період: ${periodFrom} — ${periodTo} · ${formLabel}${data.fopName ? ` · ФОП: ${data.fopName}` : ''} · ${data.rows.length} накладних</p>
 <table>
   <thead>
     <tr>
@@ -1278,6 +1279,152 @@ export class DocumentsService {
     </tr>
   </tfoot>
 </table>
+</body></html>`;
+
+    return this.generatePdf(html);
+  }
+
+  // ============================================================
+  // АКТ ЗВІРКИ ВЗАЄМНИХ РОЗРАХУНКІВ
+  // ============================================================
+  async generateReconciliation(data: {
+    client: { name: string; edrpou?: string | null; contractNumber?: string | null };
+    fop: { companyName?: string | null; director?: string | null; edrpou?: string | null } | null;
+    from: string;
+    to: string;
+    openingBalance: number;
+    rows: { date: Date; document: string; debit: number; credit: number }[];
+    turnoverDebit: number;
+    turnoverCredit: number;
+    closingBalance: number;
+  }): Promise<Buffer> {
+    const settings = await this.settings.getAll();
+    const seller = data.fop?.companyName || (settings as any).companyName || '';
+    const sellerDirector = data.fop?.director || (settings as any).director || '';
+    const buyer = data.client.name;
+
+    const esc = (s: string) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const money = (v: number) =>
+      v ? v.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/ /g, ' ') : '';
+    const dShort = (d: Date | string) =>
+      new Date(d).toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit', year: '2-digit', timeZone: 'Europe/Kyiv' });
+    const dLong = (s: string) => new Date(s + 'T12:00:00').toLocaleDateString('uk-UA');
+
+    const periodLabel = `${dLong(data.from)} – ${dLong(data.to)}`;
+    // Сальдо: додатнє = клієнт винен нам (дебет), від'ємне = переплата (кредит)
+    const saldoCells = (v: number) =>
+      `<td class="num">${v > 0 ? money(v) : ''}</td><td class="num">${v < 0 ? money(-v) : ''}</td>`;
+    const saldoCellsMirror = (v: number) =>
+      `<td class="num">${v < 0 ? money(-v) : ''}</td><td class="num">${v > 0 ? money(v) : ''}</td>`;
+
+    const rowsHtml = data.rows
+      .map(
+        (r) => `<tr>
+      <td class="c">${dShort(r.date)}</td>
+      <td>${esc(r.document)}</td>
+      <td class="num">${money(r.debit)}</td>
+      <td class="num">${money(r.credit)}</td>
+      <td></td><td></td><td></td><td></td>
+    </tr>`,
+      )
+      .join('');
+
+    const closing = data.closingBalance;
+    // Висновок: обидві сторони (дані клієнта зліва, дані ФОПа справа) — одна й та сама сума з нашого обліку
+    const conclusionText =
+      closing > 0
+        ? `заборгованість на користь ${esc(seller)}<br>${money(closing)} грн`
+        : closing < 0
+          ? `заборгованість на користь ${esc(buyer)}<br>${money(-closing)} грн`
+          : `заборгованість відсутня`;
+    const conclusionBlock = (side: string) =>
+      `<div>За даними ${esc(side)}<br>на ${dLong(data.to)} ${conclusionText}</div>`;
+
+    const contract = data.client.contractNumber
+      ? `<div class="center">за договором № ${esc(data.client.contractNumber)}</div>`
+      : '';
+
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: Arial, sans-serif; font-size: 10.5px; color: #000; }
+  h1 { text-align: center; font-size: 16px; margin-bottom: 4px; }
+  .center { text-align: center; }
+  .head { margin-bottom: 10px; line-height: 1.4; }
+  .intro { text-align: justify; margin-bottom: 8px; line-height: 1.4; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid #000; padding: 2px 4px; vertical-align: middle; }
+  th { font-weight: normal; background: #f3f3f3; }
+  .side { font-weight: bold; text-align: left; }
+  .num { text-align: right; white-space: nowrap; }
+  .c { text-align: center; white-space: nowrap; }
+  .b td { font-weight: bold; }
+  .result, .signs { display: flex; justify-content: space-between; gap: 30px; }
+  .result { margin-top: 12px; line-height: 1.4; }
+  .result > div, .signs > div { width: 48%; }
+  .signs { margin-top: 26px; page-break-inside: avoid; }
+  .sign-line { display: flex; align-items: flex-end; gap: 6px; margin-top: 22px; }
+  .sign-line .ln { flex: 1; border-bottom: 1px solid #000; height: 16px; }
+  .sign-line .nm { white-space: nowrap; }
+  .mp { margin-top: 14px; }
+  tr { page-break-inside: avoid; }
+</style></head><body>
+<h1>АКТ ЗВІРКИ</h1>
+<div class="head">
+  <div class="center">взаємних розрахунків за період: ${periodLabel}</div>
+  <div class="center">між ${esc(seller)}</div>
+  <div class="center">і ${esc(buyer)}</div>
+  ${contract}
+</div>
+<p class="intro">Ми, що нижче підписалися, ${esc(seller)}${sellerDirector ? ` в особі ${esc(sellerDirector)}` : ''}, з одного боку, і ${esc(buyer)} ____________________________, з іншого боку, склали даний акт звірки у тому, що стан взаємних розрахунків за даними обліку наступний:</p>
+<table>
+  <colgroup>
+    <col style="width:7%"><col style="width:20%"><col style="width:11.5%"><col style="width:11.5%">
+    <col style="width:7%"><col style="width:20%"><col style="width:11.5%"><col style="width:11.5%">
+  </colgroup>
+  <thead>
+    <tr>
+      <th colspan="4" class="side">За даними ${esc(buyer)}, грн</th>
+      <th colspan="4" class="side">За даними ${esc(seller)}, грн</th>
+    </tr>
+    <tr>
+      <th>Дата</th><th>Документ</th><th>Дебет</th><th>Кредит</th>
+      <th>Дата</th><th>Документ</th><th>Дебет</th><th>Кредит</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr class="b">
+      <td colspan="2">Сальдо початкове</td>${saldoCells(data.openingBalance)}
+      <td colspan="2">Сальдо початкове</td>${saldoCellsMirror(data.openingBalance)}
+    </tr>
+    ${rowsHtml}
+    <tr class="b">
+      <td colspan="2">Обороти за період</td>
+      <td class="num">${money(data.turnoverDebit)}</td><td class="num">${money(data.turnoverCredit)}</td>
+      <td colspan="2">Обороти за період</td><td></td><td></td>
+    </tr>
+    <tr class="b">
+      <td colspan="2">Сальдо кінцеве</td>${saldoCells(closing)}
+      <td colspan="2">Сальдо кінцеве</td>${saldoCellsMirror(closing)}
+    </tr>
+  </tbody>
+</table>
+<div class="result">
+  ${conclusionBlock(buyer)}
+  ${conclusionBlock(seller)}
+</div>
+<div class="signs">
+  <div>
+    <div>Від ${esc(buyer)}</div>
+    <div class="sign-line"><span class="ln"></span><span class="nm">(______________________)</span></div>
+    <div class="mp">М.П.</div>
+  </div>
+  <div>
+    <div>Від ${esc(seller)}</div>
+    <div class="sign-line"><span class="ln"></span><span class="nm">(${sellerDirector ? esc(sellerDirector) : '______________________'})</span></div>
+    <div class="mp">М.П.</div>
+  </div>
+</div>
 </body></html>`;
 
     return this.generatePdf(html);

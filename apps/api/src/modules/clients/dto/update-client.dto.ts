@@ -1,4 +1,4 @@
-import { IsOptional, IsString } from 'class-validator';
+import { IsInt, IsOptional, IsString, Min } from 'class-validator';
 
 export class UpdateClientDto {
   @IsOptional()
@@ -24,4 +24,13 @@ export class UpdateClientDto {
   @IsOptional()
   @IsString()
   groupId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  contractNumber?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  paymentDelayDays?: number | null;
 }

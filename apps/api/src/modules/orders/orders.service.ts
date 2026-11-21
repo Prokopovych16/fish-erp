@@ -1144,6 +1144,17 @@ export class OrdersService {
     const grandWithVat = rows.reduce((s, r) => s + r.totalWithVat, 0);
     const grandVat = Number((grandWithVat - grandNoVat).toFixed(2));
 
+    let fopName: string | null = null;
+    if (params.fopId === 'none') {
+      fopName = 'Без ФОПа';
+    } else if (params.fopId) {
+      const fop = await this.prisma.fop.findUnique({
+        where: { id: params.fopId },
+        select: { name: true },
+      });
+      fopName = fop?.name ?? null;
+    }
+
     return {
       rows,
       grandNoVat,
@@ -1152,6 +1163,7 @@ export class OrdersService {
       from: params.from,
       to: params.to,
       form: params.form,
+      fopName,
     };
   }
 
@@ -1319,15 +1331,194 @@ export class OrdersService {
     return result.sort((a, b) => b.balance - a.balance);
   }
 
-  async createClientPayment(dto: { clientId: string; amount: number; note?: string; paymentDate: string }) {
+  async createClientPayment(dto: {
+    clientId: string; amount: number; note?: string; paymentDate: string;
+    fopId?: string | null; docNumber?: string | null; invoiceRef?: string | null;
+  }) {
     return this.prisma.clientPayment.create({
       data: {
         clientId: dto.clientId,
         amount: dto.amount,
         note: dto.note ?? null,
         paymentDate: new Date(dto.paymentDate),
+        fopId: dto.fopId || null,
+        docNumber: dto.docNumber || null,
+        invoiceRef: dto.invoiceRef?.trim() || null,
       },
     });
+  }
+
+  async updateClientPayment(id: string, dto: {
+    amount?: number; note?: string | null; paymentDate?: string;
+    fopId?: string | null; docNumber?: string | null; invoiceRef?: string | null;
+  }) {
+    const existing = await this.prisma.clientPayment.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Оплату не знайдено');
+    return this.prisma.clientPayment.update({
+      where: { id },
+      data: {
+        ...(dto.amount !== undefined && { amount: dto.amount }),
+        ...(dto.paymentDate && { paymentDate: new Date(dto.paymentDate) }),
+        ...(dto.note !== undefined && { note: dto.note || null }),
+        ...(dto.fopId !== undefined && { fopId: dto.fopId || null }),
+        ...(dto.docNumber !== undefined && { docNumber: dto.docNumber || null }),
+        ...(dto.invoiceRef !== undefined && { invoiceRef: dto.invoiceRef?.trim() || null }),
+      },
+    });
+  }
+
+  // Відмітка бухгалтера: накладна оплачена / не оплачена
+  async setOrderPaid(id: string, paid: boolean) {
+    const order = await this.prisma.order.findUnique({ where: { id }, select: { id: true } });
+    if (!order) throw new NotFoundException('Заявку не знайдено');
+    return this.prisma.order.update({
+      where: { id },
+      data: { paidAt: paid ? new Date() : null },
+      select: { id: true, paidAt: true },
+    });
+  }
+
+  // ─── Акт звірки взаєморозрахунків з клієнтом ──────────────────────────────
+  // Дебет = реалізація (накладні Ф1 за датою накладної) + нарахування; Кредит = оплати.
+  // Якщо вказано ФОП — беруться лише його накладні/оплати (для ФОПа за замовчуванням ще й ті, де ФОП не вказано).
+  async getReconciliation(params: { clientId: string; fopId?: string; from: string; to: string }) {
+    if (!params.clientId) throw new BadRequestException('Не вказано клієнта');
+    if (!params.from || !params.to) throw new BadRequestException('Не вказано період');
+
+    const client = await this.prisma.client.findUnique({
+      where: { id: params.clientId },
+      include: { group: { select: { name: true } } },
+    });
+    if (!client) throw new NotFoundException('Клієнта не знайдено');
+
+    // fopId = 'none' → лише накладні/оплати без ФОПа (реквізити продавця — з основних налаштувань)
+    const noFop = params.fopId === 'none';
+    const fop = params.fopId && !noFop
+      ? await this.prisma.fop.findUnique({ where: { id: params.fopId } })
+      : null;
+    if (params.fopId && !noFop && !fop) throw new NotFoundException('ФОП не знайдено');
+
+    const fopWhere = noFop
+      ? { fopId: null }
+      : fop
+        ? (fop.isDefault ? { OR: [{ fopId: fop.id }, { fopId: null }] } : { fopId: fop.id })
+        : {};
+
+    const fromDate = new Date(params.from + 'T00:00:00');
+    const toDate = new Date(params.to + 'T23:59:59.999');
+
+    const [orders, payments] = await Promise.all([
+      this.prisma.order.findMany({
+        where: {
+          clientId: params.clientId,
+          form: Form.FORM_1,
+          status: 'DONE',
+          deletedAt: null,
+          ...fopWhere,
+        },
+        include: {
+          items: {
+            where: { isExcluded: false },
+            select: { actualWeight: true, plannedWeight: true, pricePerKg: true },
+          },
+        },
+      }),
+      this.prisma.clientPayment.findMany({
+        where: { clientId: params.clientId, ...fopWhere },
+      }),
+    ]);
+
+    type Entry = {
+      id: string; date: Date; document: string; debit: number; credit: number; kind: 'order' | 'payment';
+      payment?: { amount: number; paymentDate: Date; note: string | null; fopId: string | null; docNumber: string | null; invoiceRef: string | null };
+      order?: { paidAt: Date | null; dueDate: Date | null; daysLeft: number | null };
+    };
+    const delay = client.paymentDelayDays;
+    const DAY = 24 * 60 * 60 * 1000;
+    // Початок «сьогодні» за Києвом — щоб к-ть днів не стрибала від часу доби
+    const todayKyiv = new Date(new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Kyiv' }) + 'T00:00:00Z');
+    const fmt = (d: Date) => d.toLocaleDateString('uk-UA', { timeZone: 'Europe/Kyiv' });
+
+    const entries: Entry[] = [
+      ...orders.map((o) => {
+        const noVat = o.items.reduce(
+          (s, i) => s + r2(Number(i.actualWeight ?? i.plannedWeight ?? 0) * Number(i.pricePerKg ?? 0)),
+          0,
+        );
+        const date = (o as any).invoiceDate ?? o.completedAt ?? o.createdAt;
+        const num = String((o as any).numberForm ?? o.number) + ((o as any).numberSuffix ?? '');
+        const paidAt = (o as any).paidAt ?? null;
+        let dueDate: Date | null = null;
+        let daysLeft: number | null = null;
+        if (delay != null) {
+          const invDay = new Date(new Date(date).toLocaleDateString('en-CA', { timeZone: 'Europe/Kyiv' }) + 'T00:00:00Z');
+          dueDate = new Date(invDay.getTime() + delay * DAY);
+          if (!paidAt) daysLeft = Math.round((dueDate.getTime() - todayKyiv.getTime()) / DAY);
+        }
+        return {
+          id: o.id,
+          date,
+          document: `Реалізація (${num} від ${fmt(date)})`,
+          debit: Number((noVat * 1.2).toFixed(2)),
+          credit: 0,
+          kind: 'order' as const,
+          order: { paidAt, dueDate, daysLeft },
+        };
+      }),
+      ...payments.map((p) => {
+        const amount = Number(p.amount);
+        const date = p.paymentDate;
+        const isPayment = amount < 0;
+        const label = isPayment ? 'Оплата' : 'Коригування';
+        const base = p.docNumber ? `${label} (${p.docNumber} від ${fmt(date)})` : `${label} (${fmt(date)})`;
+        const doc = p.invoiceRef ? `${base} за накл. № ${p.invoiceRef}` : base;
+        return {
+          id: p.id,
+          date,
+          document: p.note ? `${doc}, ${p.note}` : doc,
+          debit: isPayment ? 0 : r2(amount),
+          credit: isPayment ? r2(-amount) : 0,
+          kind: 'payment' as const,
+          payment: {
+            amount,
+            paymentDate: p.paymentDate,
+            note: p.note,
+            fopId: p.fopId,
+            docNumber: p.docNumber,
+            invoiceRef: p.invoiceRef,
+          },
+        };
+      }),
+    ].sort((a, b) => a.date.getTime() - b.date.getTime() || (a.kind === 'order' ? -1 : 1));
+
+    const before = entries.filter((e) => e.date < fromDate);
+    const inPeriod = entries.filter((e) => e.date >= fromDate && e.date <= toDate);
+
+    const openingBalance = r2(before.reduce((s, e) => s + e.debit - e.credit, 0));
+    const turnoverDebit = r2(inPeriod.reduce((s, e) => s + e.debit, 0));
+    const turnoverCredit = r2(inPeriod.reduce((s, e) => s + e.credit, 0));
+    const closingBalance = r2(openingBalance + turnoverDebit - turnoverCredit);
+
+    return {
+      client: {
+        id: client.id,
+        name: client.name,
+        edrpou: client.edrpou,
+        contractNumber: client.contractNumber,
+        groupName: client.group?.name ?? null,
+        paymentDelayDays: client.paymentDelayDays,
+      },
+      fop: fop
+        ? { id: fop.id, name: fop.name, companyName: fop.companyName, edrpou: fop.edrpou, director: fop.director }
+        : null,
+      from: params.from,
+      to: params.to,
+      openingBalance,
+      rows: inPeriod,
+      turnoverDebit,
+      turnoverCredit,
+      closingBalance,
+    };
   }
 
   async deleteClientPayment(id: string) {

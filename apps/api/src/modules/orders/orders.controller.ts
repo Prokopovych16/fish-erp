@@ -65,9 +65,37 @@ export class OrdersController {
     return this.ordersService.getClientSettlements({ from, to });
   }
 
+  @Get('reports/reconciliation')
+  @Roles(UserRole.ADMIN, UserRole.ACCOUNTANT)
+  getReconciliation(
+    @Query('clientId') clientId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('fopId') fopId?: string,
+  ) {
+    return this.ordersService.getReconciliation({ clientId, fopId, from, to });
+  }
+
   @Post('client-payments')
-  createClientPayment(@Body() dto: { clientId: string; amount: number; note?: string; paymentDate: string }) {
+  createClientPayment(@Body() dto: {
+    clientId: string; amount: number; note?: string; paymentDate: string;
+    fopId?: string | null; docNumber?: string | null; invoiceRef?: string | null;
+  }) {
     return this.ordersService.createClientPayment(dto);
+  }
+
+  @Patch(':id/paid')
+  @Roles(UserRole.ADMIN, UserRole.ACCOUNTANT)
+  setOrderPaid(@Param('id') id: string, @Body() dto: { paid: boolean }) {
+    return this.ordersService.setOrderPaid(id, !!dto.paid);
+  }
+
+  @Patch('client-payments/:id')
+  updateClientPayment(@Param('id') id: string, @Body() dto: {
+    amount?: number; note?: string | null; paymentDate?: string;
+    fopId?: string | null; docNumber?: string | null; invoiceRef?: string | null;
+  }) {
+    return this.ordersService.updateClientPayment(id, dto);
   }
 
   @Delete('client-payments/:id')

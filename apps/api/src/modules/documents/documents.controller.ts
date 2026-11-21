@@ -105,17 +105,39 @@ export class DocumentsController {
     @Query('from') from: string,
     @Query('to') to: string,
     @Query('form') form: string,
+    @Query('fopId') fopId: string,
     @Res() res: Response,
   ) {
     const data = await this.ordersService.getRegistry(UserRole.ADMIN, {
       from,
       to,
       form,
+      fopId,
     });
     const pdf = await this.documentsService.generateRegistry(data);
     res.set({
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="registry-${from}-${to}.pdf"`,
+      'Content-Length': pdf.length,
+    });
+    res.end(pdf);
+  }
+
+  // Акт звірки взаєморозрахунків з клієнтом
+  @Get('reports/reconciliation')
+  @Roles(UserRole.ADMIN, UserRole.ACCOUNTANT)
+  async getReconciliation(
+    @Query('clientId') clientId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('fopId') fopId: string,
+    @Res() res: Response,
+  ) {
+    const data = await this.ordersService.getReconciliation({ clientId, fopId, from, to });
+    const pdf = await this.documentsService.generateReconciliation(data);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `inline; filename="reconciliation-${from}-${to}.pdf"`,
       'Content-Length': pdf.length,
     });
     res.end(pdf);

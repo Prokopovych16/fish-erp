@@ -1806,6 +1806,387 @@ function SettlementTab() {
 }
 
 // ─── BudgetTab ────────────────────────────────────────────────────────────────
+// ─── ReconciliationTab (Акти звірки) ──────────────────────────────────────────
+function ReconciliationTab() {
+  const now = new Date();
+  const [clientId, setClientId] = useState('');
+  const [fopId, setFopId] = useState<string | null>(null); // null = ще не вибрано → беремо ФОП за замовчуванням
+  const [from, setFrom] = useState(localDateStr(new Date(now.getFullYear(), 0, 1)));
+  const [to, setTo] = useState(localDateStr(now));
+  const [showPaymentForm, setShowPaymentForm] = useState(false);
+  const [editingPayment, setEditingPayment] = useState<any | null>(null);
+  const [show, setShow] = useState<'all' | 'unpaid' | 'overdue'>('all');
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [printLoading, setPrintLoading] = useState(false);
+  const queryClient = useQueryClient();
+
+  const { data: clients = [] } = useQuery<any[]>({
+    queryKey: ['clients'],
+    queryFn: () => api.get('/clients').then(r => r.data),
+  });
+  const { data: fops = [] } = useQuery<any[]>({
+    queryKey: ['fops'],
+    queryFn: () => api.get('/fops').then(r => r.data),
+  });
+  const effectiveFopId = fopId ?? ((fops as any[]).find((f: any) => f.isDefault)?.id ?? '');
+
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['reconciliation', clientId, effectiveFopId, from, to],
+    queryFn: () => api.get('/orders/reports/reconciliation', {
+      params: { clientId, from, to, ...(effectiveFopId && { fopId: effectiveFopId }) },
+    }).then(r => r.data),
+    enabled: !!(clientId && from && to),
+  });
+
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
+    queryClient.invalidateQueries({ queryKey: ['client-settlements'] });
+  };
+
+  const handleDeletePayment = async (id: string) => {
+    if (!window.confirm('Видалити цей запис про оплату?')) return;
+    try { await api.delete(`/orders/client-payments/${id}`); refresh(); }
+    catch { alert('Помилка видалення'); }
+  };
+
+  const handlePrint = async () => {
+    setPrintLoading(true);
+    try {
+      const params = new URLSearchParams({ clientId, from, to });
+      if (effectiveFopId) params.append('fopId', effectiveFopId);
+      const r = await api.get(`/documents/reports/reconciliation?${params}`, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([r.data], { type: 'application/pdf' }));
+      window.open(url, '_blank');
+      setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+    } catch { alert('Помилка генерації'); }
+    finally { setPrintLoading(false); }
+  };
+
+  const handleTogglePaid = async (orderId: string, paid: boolean) => {
+    setTogglingId(orderId);
+    try {
+      await api.patch(`/orders/${orderId}/paid`, { paid });
+      queryClient.invalidateQueries({ queryKey: ['reconciliation'] });
+    } catch { alert('Помилка збереження'); }
+    finally { setTogglingId(null); }
+  };
+
+  const money = (v: number) => v ? v.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
+  const allRows: any[] = data?.rows ?? [];
+  const closing: number = data?.closingBalance ?? 0;
+  const delayDays: number | null = data?.client?.paymentDelayDays ?? null;
+  const isOverdue = (r: any) => r.kind === 'order' && r.order?.daysLeft != null && r.order.daysLeft < 0;
+  const unpaidOrders = allRows.filter((r: any) => r.kind === 'order' && !r.order?.paidAt);
+  const overdueOrders = unpaidOrders.filter(isOverdue);
+  const overdueSum = overdueOrders.reduce((s: number, r: any) => s + r.debit, 0);
+  const rows = show === 'all' ? allRows : show === 'unpaid' ? unpaidOrders : overdueOrders;
+
+  // Бейдж терміну оплати: червоний — прострочено, помаранчевий — ≤3 дні, зелений — є час
+  const dueBadge = (r: any) => {
+    const d = r.order?.daysLeft;
+    if (d == null) return null;
+    const due = r.order.dueDate ? new Date(r.order.dueDate).toLocaleDateString('uk-UA') : '';
+    if (d < 0) return <span title={`Термін: ${due}`} className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-red-100 text-red-700 whitespace-nowrap">Прострочено {-d} дн.</span>;
+    if (d === 0) return <span title={`Термін: ${due}`} className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-orange-100 text-orange-700 whitespace-nowrap">Сьогодні останній день</span>;
+    if (d <= 3) return <span title={`Термін: ${due}`} className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-700 whitespace-nowrap">Залишилось {d} дн.</span>;
+    return <span title={`Термін: ${due}`} className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-50 text-emerald-700 whitespace-nowrap">Залишилось {d} дн.</span>;
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-gradient-to-br from-indigo-50 to-blue-50 rounded-2xl border border-indigo-100 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-xs font-semibold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-full">🏦 Форма 1 · дата накладної</span>
+          <ShortcutBar setFrom={setFrom} setTo={setTo} accent="blue" />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="bg-white rounded-xl border border-indigo-200 px-3 py-2">
+            <div className="text-[10px] text-indigo-600 font-semibold uppercase tracking-wide mb-1">Клієнт</div>
+            <select value={clientId} onChange={e => setClientId(e.target.value)} className="w-full text-sm text-gray-800 focus:outline-none bg-transparent">
+              <option value="">— Виберіть клієнта —</option>
+              {(clients as any[]).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+          <div className="bg-white rounded-xl border border-indigo-200 px-3 py-2">
+            <div className="text-[10px] text-indigo-600 font-semibold uppercase tracking-wide mb-1">ФОП</div>
+            <select value={effectiveFopId} onChange={e => setFopId(e.target.value)} className="w-full text-sm text-gray-800 focus:outline-none bg-transparent">
+              <option value="">Всі ФОПи</option>
+              <option value="none">Без ФОП (основні реквізити)</option>
+              {(fops as any[]).map((f: any) => <option key={f.id} value={f.id}>{f.name}{f.isDefault ? ' (за замовч.)' : ''}</option>)}
+            </select>
+          </div>
+          <div className="bg-white rounded-xl border border-indigo-200 px-3 py-2">
+            <div className="text-[10px] text-indigo-600 font-semibold uppercase tracking-wide mb-1">Від</div>
+            <input type="date" value={from} onChange={e => setFrom(e.target.value)} className="w-full text-sm text-gray-800 focus:outline-none bg-transparent" />
+          </div>
+          <div className="bg-white rounded-xl border border-indigo-200 px-3 py-2">
+            <div className="text-[10px] text-indigo-600 font-semibold uppercase tracking-wide mb-1">До</div>
+            <input type="date" value={to} onChange={e => setTo(e.target.value)} className="w-full text-sm text-gray-800 focus:outline-none bg-transparent" />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button onClick={() => setShowPaymentForm(true)} disabled={!clientId}
+            className="px-4 py-2 border border-indigo-300 text-indigo-700 bg-white text-sm rounded-xl hover:bg-indigo-50 disabled:opacity-40 font-semibold">
+            ➕ Надходження коштів
+          </button>
+          <button onClick={handlePrint} disabled={!clientId || !from || !to || printLoading}
+            className="px-4 py-2 bg-indigo-600 text-white text-sm rounded-xl hover:bg-indigo-700 disabled:opacity-40 font-semibold shadow-sm">
+            🖨️ {printLoading ? 'Завантаження...' : 'Акт звірки PDF'}
+          </button>
+        </div>
+      </div>
+
+      {!clientId ? (
+        <div className="text-center text-gray-400 py-12 border-2 border-dashed border-gray-200 rounded-xl">
+          <div className="text-3xl mb-2">📑</div>
+          <div className="text-sm">Виберіть клієнта, щоб сформувати акт звірки</div>
+        </div>
+      ) : isLoading ? (
+        <div className="text-center text-gray-400 py-12">Завантаження...</div>
+      ) : isError ? (
+        <div className="text-center text-red-400 py-12 border-2 border-dashed border-red-200 rounded-xl text-sm">⚠️ Помилка завантаження акту</div>
+      ) : data && (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white border border-gray-200 rounded-xl p-3 text-center">
+              <div className="text-[10px] text-gray-500 font-semibold uppercase tracking-wide mb-0.5">Сальдо початкове</div>
+              <div className="text-base font-bold text-gray-800">{data.openingBalance.toFixed(2)} ₴</div>
+            </div>
+            <div className="bg-white border border-gray-200 rounded-xl p-3 text-center">
+              <div className="text-[10px] text-gray-500 font-semibold uppercase tracking-wide mb-0.5">Реалізація</div>
+              <div className="text-base font-bold text-gray-800">{data.turnoverDebit.toFixed(2)} ₴</div>
+            </div>
+            <div className="bg-white border border-gray-200 rounded-xl p-3 text-center">
+              <div className="text-[10px] text-gray-500 font-semibold uppercase tracking-wide mb-0.5">Оплати</div>
+              <div className="text-base font-bold text-green-600">{data.turnoverCredit.toFixed(2)} ₴</div>
+            </div>
+            <div className={`rounded-xl p-3 text-center border ${closing > 0 ? 'bg-red-50 border-red-200' : 'bg-green-50 border-green-200'}`}>
+              <div className={`text-[10px] font-semibold uppercase tracking-wide mb-0.5 ${closing > 0 ? 'text-red-500' : 'text-green-600'}`}>
+                {closing > 0 ? 'Борг клієнта' : closing < 0 ? 'Переплата' : 'Сальдо кінцеве'}
+              </div>
+              <div className={`text-base font-black ${closing > 0 ? 'text-red-600' : 'text-green-600'}`}>{Math.abs(closing).toFixed(2)} ₴</div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-gray-500">
+              {delayDays != null
+                ? <>Відтермінування: <b className="text-gray-700">{delayDays} дн.</b>
+                    {overdueOrders.length > 0
+                      ? <span className="ml-2 text-red-600 font-semibold">⚠️ Прострочено {overdueOrders.length} накл. на {overdueSum.toFixed(2)} ₴</span>
+                      : <span className="ml-2 text-emerald-600">✓ Прострочених немає</span>}
+                  </>
+                : <>Відтермінування для клієнта не вказано — терміни не контролюються</>}
+            </div>
+            <div className="flex rounded-xl border border-gray-200 overflow-hidden text-xs bg-white">
+              {([['all', 'Всі'], ['unpaid', `Неоплачені (${unpaidOrders.length})`], ['overdue', `Прострочені (${overdueOrders.length})`]] as const).map(([id, label]) => (
+                <button key={id} onClick={() => setShow(id)}
+                  className={`px-3 py-1.5 font-semibold transition-colors ${show === id ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:bg-gray-50'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 border-b border-gray-200">
+                <tr className="text-left text-xs text-gray-500">
+                  <th className="px-4 py-3 font-semibold">Дата</th>
+                  <th className="px-4 py-3 font-semibold">Документ</th>
+                  <th className="px-4 py-3 font-semibold text-right">Дебет</th>
+                  <th className="px-4 py-3 font-semibold text-right">Кредит</th>
+                  <th className="px-4 py-3 font-semibold">Оплата</th>
+                  <th className="px-2 py-3"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                <tr className="bg-gray-50/60 font-semibold">
+                  <td className="px-4 py-2.5" colSpan={2}>Сальдо початкове</td>
+                  <td className="px-4 py-2.5 text-right">{data.openingBalance > 0 ? money(data.openingBalance) : ''}</td>
+                  <td className="px-4 py-2.5 text-right">{data.openingBalance < 0 ? money(-data.openingBalance) : ''}</td>
+                  <td></td><td></td>
+                </tr>
+                {rows.length === 0 && (
+                  <tr><td colSpan={6} className="px-4 py-6 text-center text-gray-400 text-xs">
+                    {show === 'all' ? 'За період немає накладних і оплат' : show === 'unpaid' ? 'Неоплачених накладних немає' : 'Прострочених накладних немає'}
+                  </td></tr>
+                )}
+                {rows.map((r: any) => (
+                  <tr key={`${r.kind}-${r.id}`} className={r.kind === 'payment' ? 'bg-green-50/30' : isOverdue(r) ? 'bg-red-50' : ''}>
+                    <td className="px-4 py-2.5 text-gray-600 text-xs whitespace-nowrap">{new Date(r.date).toLocaleDateString('uk-UA')}</td>
+                    <td className="px-4 py-2.5 text-gray-700">{r.document}</td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">{money(r.debit)}</td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap text-green-700">{money(r.credit)}</td>
+                    <td className="px-4 py-2.5">
+                      {r.kind === 'order' && (
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button onClick={() => handleTogglePaid(r.id, !r.order?.paidAt)} disabled={togglingId === r.id}
+                            title={r.order?.paidAt ? 'Зняти відмітку оплати' : 'Відмітити як оплачену'}
+                            className={`text-[11px] px-2.5 py-1 rounded-lg font-semibold border transition-colors disabled:opacity-50 whitespace-nowrap ${r.order?.paidAt
+                              ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                              : 'bg-white border-gray-300 text-gray-500 hover:border-emerald-500 hover:text-emerald-600'}`}>
+                            {r.order?.paidAt ? `✓ Оплачено ${new Date(r.order.paidAt).toLocaleDateString('uk-UA')}` : '○ Не оплачено'}
+                          </button>
+                          {!r.order?.paidAt && dueBadge(r)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-2 py-2.5 text-right">
+                      {r.kind === 'payment' && (
+                        <div className="flex items-center justify-end gap-2">
+                          <button onClick={() => setEditingPayment({ id: r.id, ...r.payment })} title="Редагувати оплату"
+                            className="text-gray-300 hover:text-indigo-600 text-xs">✏️</button>
+                          <button onClick={() => handleDeletePayment(r.id)} title="Видалити оплату"
+                            className="text-gray-300 hover:text-red-500 text-xs">✕</button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="border-t-2 border-gray-200 font-bold">
+                <tr>
+                  <td className="px-4 py-2.5" colSpan={2}>Обороти за період</td>
+                  <td className="px-4 py-2.5 text-right">{money(data.turnoverDebit)}</td>
+                  <td className="px-4 py-2.5 text-right">{money(data.turnoverCredit)}</td>
+                  <td></td><td></td>
+                </tr>
+                <tr className="bg-gray-50">
+                  <td className="px-4 py-2.5" colSpan={2}>Сальдо кінцеве</td>
+                  <td className="px-4 py-2.5 text-right">{closing > 0 ? money(closing) : ''}</td>
+                  <td className="px-4 py-2.5 text-right">{closing < 0 ? money(-closing) : ''}</td>
+                  <td></td><td></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </>
+      )}
+
+      {(showPaymentForm || editingPayment) && clientId && (
+        <ClientIncomeModal
+          clientId={clientId}
+          clientName={(clients as any[]).find((c: any) => c.id === clientId)?.name ?? ''}
+          fops={fops as any[]}
+          defaultFopId={effectiveFopId === 'none' ? '' : effectiveFopId}
+          initial={editingPayment}
+          onClose={() => { setShowPaymentForm(false); setEditingPayment(null); }}
+          onSaved={refresh}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── ClientIncomeModal: надходження коштів від клієнта на ФОП ─────────────────
+function ClientIncomeModal({ clientId, clientName, fops, defaultFopId, initial, onClose, onSaved }: {
+  clientId: string; clientName: string; fops: any[]; defaultFopId: string;
+  initial?: { id: string; amount: number; paymentDate: string; note: string | null; fopId: string | null; docNumber: string | null; invoiceRef: string | null } | null;
+  onClose: () => void; onSaved: () => void;
+}) {
+  const isEdit = !!initial;
+  const [kind, setKind] = useState<'payment' | 'charge'>(initial && initial.amount > 0 ? 'charge' : 'payment');
+  const [amount, setAmount] = useState(initial ? String(Math.abs(Number(initial.amount))) : '');
+  const [paymentDate, setPaymentDate] = useState(initial ? localDateStr(new Date(initial.paymentDate)) : localDateStr(new Date()));
+  const [docNumber, setDocNumber] = useState(initial?.docNumber ?? '');
+  const [invoiceRef, setInvoiceRef] = useState(initial?.invoiceRef ?? '');
+  const [fopId, setFopId] = useState(initial ? (initial.fopId ?? '') : defaultFopId);
+  const [note, setNote] = useState(initial?.note ?? '');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSave = async () => {
+    const amt = parseFloat(amount.replace(',', '.'));
+    if (!amount || isNaN(amt) || amt <= 0) return setError('Вкажіть суму більше нуля');
+    if (!paymentDate) return setError('Вкажіть дату');
+    setLoading(true); setError('');
+    try {
+      const body = {
+        amount: kind === 'payment' ? -amt : amt, // від'ємна = оплата (кредит)
+        paymentDate,
+        docNumber: docNumber || null,
+        invoiceRef: invoiceRef || null,
+        fopId: fopId || null,
+        note: note || null,
+      };
+      if (isEdit) await api.patch(`/orders/client-payments/${initial!.id}`, body);
+      else await api.post('/orders/client-payments', { clientId, ...body });
+      onSaved(); onClose();
+    } catch (e: any) { setError(e.response?.data?.message || 'Помилка'); }
+    finally { setLoading(false); }
+  };
+
+  const inputCls = 'w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-white';
+  const labelCls = 'block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1';
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[70] p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md">
+        <div className="px-5 py-4 border-b flex items-center justify-between">
+          <div>
+            <h3 className="font-bold text-gray-800">{isEdit ? 'Редагування оплати' : 'Надходження коштів'}</h3>
+            <p className="text-xs text-gray-400 mt-0.5">{clientName}</p>
+          </div>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-2xl leading-none">×</button>
+        </div>
+        <div className="p-5 space-y-4">
+          <div className="flex rounded-xl border border-gray-200 overflow-hidden text-xs">
+            <button onClick={() => setKind('payment')}
+              className={`flex-1 px-3 py-2 font-semibold ${kind === 'payment' ? 'bg-green-600 text-white' : 'text-gray-600 hover:bg-gray-50'}`}>
+              💵 Оплата від клієнта
+            </button>
+            <button onClick={() => setKind('charge')}
+              className={`flex-1 px-3 py-2 font-semibold ${kind === 'charge' ? 'bg-orange-500 text-white' : 'text-gray-600 hover:bg-gray-50'}`}>
+              ⚠️ Нарахування
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls}>Сума, ₴</label>
+              <input type="number" step="0.01" min="0" value={amount} onChange={e => setAmount(e.target.value)}
+                onWheel={e => e.currentTarget.blur()} placeholder="0.00" className={inputCls} />
+            </div>
+            <div>
+              <label className={labelCls}>Дата</label>
+              <input type="date" value={paymentDate} onChange={e => setPaymentDate(e.target.value)} className={inputCls} />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls}>№ платіжки</label>
+              <input value={docNumber} onChange={e => setDocNumber(e.target.value)} placeholder="необов'язково" className={inputCls} />
+            </div>
+            <div>
+              <label className={labelCls}>За накладну №</label>
+              <input value={invoiceRef} onChange={e => setInvoiceRef(e.target.value)} placeholder="необов'язково, напр. 46, 93" className={inputCls} />
+            </div>
+            <div>
+              <label className={labelCls}>На ФОП</label>
+              <select value={fopId} onChange={e => setFopId(e.target.value)} className={inputCls}>
+                <option value="">— Не вказано —</option>
+                {fops.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className={labelCls}>Примітка</label>
+            <input value={note} onChange={e => setNote(e.target.value)} placeholder="необов'язково" className={inputCls} />
+          </div>
+          {error && <div className="text-red-500 text-xs bg-red-50 border border-red-100 px-3 py-2 rounded-xl">⚠️ {error}</div>}
+        </div>
+        <div className="px-5 pb-5 flex gap-2">
+          <button onClick={onClose} className="flex-1 border border-gray-200 text-gray-600 text-sm px-4 py-2.5 rounded-xl hover:bg-gray-50">Скасувати</button>
+          <button onClick={handleSave} disabled={loading}
+            className="flex-1 bg-indigo-600 text-white text-sm px-4 py-2.5 rounded-xl hover:bg-indigo-700 disabled:opacity-50 font-bold">
+            {loading ? 'Зберігаю...' : 'Зберегти'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function BudgetTab() {
   const now = new Date();
   const firstDay = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
@@ -2146,7 +2527,7 @@ function EditArchiveOrderModal({ order, onClose, onSaved }: { order: Order; onCl
 // ─── ArchivePage ──────────────────────────────────────────────────────────────
 export default function ArchivePage() {
   const { user } = useAuthStore();
-  const [activeTab, setActiveTab] = useState<'orders' | 'registry' | 'suppliers' | 'settlement' | 'budget'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'registry' | 'suppliers' | 'settlement' | 'reconciliation' | 'budget'>('orders');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [editingFullOrder, setEditingFullOrder] = useState<Order | null>(null);
@@ -2208,6 +2589,7 @@ export default function ArchivePage() {
     { id: 'registry',   label: '🖨️ Реєстр накладних',      labelMobile: '🖨️ Реєстр' },
     { id: 'suppliers',  label: '💰 Реєстр постачальників',  labelMobile: '💰 Постач.' },
     { id: 'settlement', label: '💼 Розрахунок',             labelMobile: '💼' },
+    ...(isInspector ? [] : [{ id: 'reconciliation', label: '📑 Акти звірки', labelMobile: '📑 Акти' }]),
     { id: 'budget',     label: '📊 Бюджет',                 labelMobile: '📊' },
   ];
 
@@ -2303,7 +2685,7 @@ export default function ArchivePage() {
                 {orders.map((order) => {
                   const orderTotal = calcOrderTotal(order.items);
                   const orderWeight = order.items.reduce((s, i) => s + Number(i.actualWeight ?? i.plannedWeight), 0);
-                  const extOrder = order as Order & { printedAt?: string; numberForm?: number; numberSuffix?: string; deliveryPoint?: { name: string } };
+                  const extOrder = order as Order & { printedAt?: string; numberForm?: number; numberSuffix?: string; deliveryPoint?: { name: string }; invoiceDate?: string };
                   const isPrinted = !!extOrder.printedAt;
                   const displayNumber = String(extOrder.numberForm ?? order.number) + (extOrder.numberSuffix ?? '');
                   return (
@@ -2325,7 +2707,7 @@ export default function ArchivePage() {
                       <div className="flex items-center gap-3 mt-1.5 text-xs text-gray-400">
                         <span>{orderWeight.toFixed(1)} кг</span>
                         <span>·</span>
-                        <span>{new Date(order.createdAt).toLocaleDateString('uk-UA')}</span>
+                        <span>{new Date(extOrder.invoiceDate ?? order.completedAt ?? order.createdAt).toLocaleDateString('uk-UA')}</span>
                       </div>
                     </div>
                   );
@@ -2337,17 +2719,18 @@ export default function ArchivePage() {
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr className="text-left text-xs text-gray-500">
                       <th className="px-4 py-3 font-semibold">№</th>
+                      <th className="px-4 py-3 font-semibold">Дата накл.</th>
                       <th className="px-4 py-3 font-semibold">Клієнт</th>
                       <th className="px-4 py-3 font-semibold">Форма</th>
                       <th className="px-4 py-3 font-semibold">Статус</th>
                       <th className="px-4 py-3 font-semibold text-right">Вага</th>
                       <th className="px-4 py-3 font-semibold text-right">Сума</th>
-                      <th className="px-4 py-3 font-semibold text-right">Дата</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {orders.map((order) => {
-                      const extOrd = order as Order & { printedAt?: string; numberForm?: number; numberSuffix?: string; deliveryPoint?: { name: string } };
+                      const extOrd = order as Order & { printedAt?: string; numberForm?: number; numberSuffix?: string; deliveryPoint?: { name: string }; invoiceDate?: string };
+                      const invDate = extOrd.invoiceDate ?? order.completedAt ?? order.createdAt;
                       const orderTotal = calcOrderTotal(order.items);
                       const orderWeight = order.items.reduce((s, i) => s + Number(i.actualWeight ?? i.plannedWeight), 0);
                       const isPrinted = !!extOrd.printedAt;
@@ -2361,6 +2744,7 @@ export default function ArchivePage() {
                               {isPrinted && <span className="text-purple-400 text-xs font-bold">✓</span>}
                             </div>
                           </td>
+                          <td className="px-4 py-3 text-gray-600 text-xs">{new Date(invDate).toLocaleDateString('uk-UA')}</td>
                           <td className="px-4 py-3 max-w-[160px]">
                             <span className="truncate block text-gray-700 font-medium">{order.client.name}</span>
                             {extOrd.deliveryPoint && <span className="text-[10px] text-gray-400">📍 {extOrd.deliveryPoint.name}</span>}
@@ -2373,7 +2757,6 @@ export default function ArchivePage() {
                           </td>
                           <td className="px-4 py-3 text-right text-gray-600 text-xs font-medium">{orderWeight.toFixed(1)} кг</td>
                           <td className="px-4 py-3 text-right"><span className="font-bold text-green-600">{(addVat(orderTotal)).toFixed(2)} ₴</span></td>
-                          <td className="px-4 py-3 text-right text-gray-400 text-xs">{new Date(order.createdAt).toLocaleDateString('uk-UA')}</td>
                         </tr>
                       );
                     })}
@@ -2407,6 +2790,7 @@ export default function ArchivePage() {
       {activeTab === 'registry' && <RegistryTab />}
       {activeTab === 'suppliers' && <SuppliersTab />}
       {activeTab === 'settlement' && <SettlementTab />}
+      {activeTab === 'reconciliation' && !isInspector && <ReconciliationTab />}
       {activeTab === 'budget' && <BudgetTab />}
 
       {selectedOrder && !editingOrder && !editingFullOrder && (

@@ -156,6 +156,7 @@ model Client {
   contractNumber String?
   bankAccount    String? // р/р для накладних
   groupId   String?
+  paymentDelayDays Int? // відтермінування оплати, днів (null = без контролю)
 
   group              ClientGroup?           @relation(fields: [groupId], references: [id])
   deliveryPoints     DeliveryPoint[]
@@ -177,10 +178,15 @@ model ClientPayment {
   note        String?
   paymentDate DateTime
   createdAt   DateTime @default(now())
+  fopId       String?
+  docNumber   String?
+  invoiceRef  String?
 
   client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  fop    Fop?   @relation(fields: [fopId], references: [id], onDelete: SetNull)
 
   @@index([clientId])
+  @@index([fopId])
 }
 
 // ─── Сталий асортимент для базару (зберігається на клієнта) ───────────────────
@@ -425,6 +431,7 @@ model Order {
 
   fopId       String?
   fop         Fop?            @relation(fields: [fopId], references: [id])
+  paidAt      DateTime? // бухгалтер відмітив накладну як оплачену
   client     Client          @relation(fields: [clientId], references: [id])
   createdBy  User            @relation("CreatedBy", fields: [createdById], references: [id])
   assignedTo User?           @relation("AssignedTo", fields: [assignedToId], references: [id])
@@ -707,6 +714,7 @@ model Fop {
   isDefault   Boolean  @default(false)
   createdAt   DateTime @default(now())
   orders      Order[]
+  clientPayments ClientPayment[]
 }
 
 // ─── Розрахунки з постачальниками ────────────────────────────────────────────
