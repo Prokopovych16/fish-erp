@@ -3,15 +3,17 @@ import { Response } from 'express';
 import { SettingsService } from './settings.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
+import { Roles, OFFICE_ROLES, ALL_ROLES, NO_ACCOUNTANT_ROLES } from '../auth/roles.decorator';
 import { UserRole } from '@prisma/client';
 
 @UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(...OFFICE_ROLES) // робітнику недоступно; зміни — лише ADMIN (на методах)
 @Controller('settings')
 export class SettingsController {
   constructor(private settingsService: SettingsService) {}
 
   // GET /api/settings — отримати всі налаштування
+  @Roles(...NO_ACCOUNTANT_ROLES)
   @Get()
   getAll() {
     return this.settingsService.getAll();

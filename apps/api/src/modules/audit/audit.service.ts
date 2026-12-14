@@ -31,6 +31,7 @@ export class AuditService {
     to?: string;
     page?: string;
     limit?: string;
+    form1Only?: boolean;
   }) {
     const page = Number(params.page) || 1;
     const limit = Number(params.limit) || 30;
@@ -42,6 +43,12 @@ export class AuditService {
     if (params.action)
       where.action = { contains: params.action, mode: 'insensitive' };
     if (params.entityId) where.entityId = params.entityId;
+
+    // Інспектор: лише записи по заявках Форми 1 (усі дії аудиту стосуються заявок)
+    if (params.form1Only) {
+      const f1 = await this.prisma.order.findMany({ where: { form: 'FORM_1' }, select: { id: true } });
+      where.AND = [{ entityId: { in: f1.map((o) => o.id) } }];
+    }
 
     if (params.from || params.to) {
       where.createdAt = {

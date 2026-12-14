@@ -13,10 +13,11 @@ import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
+import { Roles, OFFICE_ROLES, ALL_ROLES, NO_ACCOUNTANT_ROLES } from '../auth/roles.decorator';
 import { UserRole } from '@prisma/client';
 
 @UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(...OFFICE_ROLES) // робітнику недоступно; зміни — лише ADMIN (на методах)
 @Controller('products')
 export class ProductsController {
   constructor(private productsService: ProductsService) {}
@@ -31,11 +32,13 @@ export class ProductsController {
     return this.productsService.findActive();
   }
 
+  @Roles(...NO_ACCOUNTANT_ROLES)
   @Get('groups')
   findAllGroups() {
     return this.productsService.findAllGroups();
   }
 
+  @Roles(...NO_ACCOUNTANT_ROLES)
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.productsService.findOne(id);

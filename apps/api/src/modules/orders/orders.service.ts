@@ -1,3 +1,4 @@
+import { isForm1OnlyRole } from '../auth/roles.decorator';
 import {
   Injectable,
   NotFoundException,
@@ -34,13 +35,18 @@ export class OrdersService {
       },
     };
 
-    if (userRole === UserRole.INSPECTOR) {
+    if (isForm1OnlyRole(userRole)) {
       where.form = Form.FORM_1;
     } else if (form) {
       where.form = form;
     }
 
-    return this.prisma.order.findMany({
+    // Робітник не бачить чернеток (вони ще не передані у роботу)
+    if (userRole === UserRole.WORKER) {
+      where.status.in = where.status.in.filter((s: OrderStatus) => s !== OrderStatus.DRAFT);
+    }
+
+    const orders = await this.prisma.order.findMany({
       where,
       include: {
         client: true,
@@ -48,10 +54,17 @@ export class OrdersService {
         items: { include: { product: true }, orderBy: { sortOrder: 'asc' } },
         createdBy: { select: { id: true, name: true } },
         fop: true,
+        carrier: true,
         assignedTo: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
+    return userRole === UserRole.WORKER ? orders.map((o) => this.hidePrices(o)) : orders;
+  }
+
+  // Для робітника ціни приховані в інтерфейсі — прибираємо їх і з відповіді API
+  hidePrices<T extends { items: { pricePerKg: any }[] }>(order: T): T {
+    return { ...order, items: order.items.map((i) => ({ ...i, pricePerKg: null })) };
   }
 
   async findArchive(userRole: UserRole, dto: GetOrdersDto) {
@@ -63,7 +76,7 @@ export class OrdersService {
       deletedAt: null,
     };
 
-    if (userRole === UserRole.INSPECTOR) {
+    if (isForm1OnlyRole(userRole)) {
       where.form = Form.FORM_1;
     } else if (dto.form) {
       where.form = dto.form;
@@ -88,6 +101,7 @@ export class OrdersService {
         items: { include: { product: true }, orderBy: { sortOrder: 'asc' } },
         createdBy: { select: { id: true, name: true } },
         fop: true,
+        carrier: true,
       },
       orderBy: [
         { numberForm: 'desc' },
@@ -116,6 +130,7 @@ export class OrdersService {
         items: { include: { product: true }, orderBy: { sortOrder: 'asc' } },
         createdBy: { select: { id: true, name: true } },
         fop: true,
+        carrier: true,
         assignedTo: { select: { id: true, name: true } },
       },
     });
@@ -123,7 +138,7 @@ export class OrdersService {
     if (!order || order.deletedAt)
       throw new NotFoundException('Заявку не знайдено');
 
-    if (userRole === UserRole.INSPECTOR && order.form === Form.FORM_2) {
+    if (isForm1OnlyRole(userRole) && order.form === Form.FORM_2) {
       throw new ForbiddenException('Недостатньо прав');
     }
 
@@ -228,6 +243,10 @@ export class OrdersService {
         deliveryAddress: dto.deliveryAddress,
         deliveryPointId: dto.deliveryPointId ?? null,
         fopId: dto.fopId ?? null,
+        // Перевізник: обраний у заявці, інакше — за замовчуванням
+        carrierId: dto.carrierId !== undefined
+          ? (dto.carrierId || null)
+          : ((await this.prisma.carrier.findFirst({ where: { isDefault: true, isActive: true }, select: { id: true } }))?.id ?? null),
         note: dto.note,
         items: {
           create: (dto.items ?? []).map((item, idx) => ({
@@ -589,6 +608,14 @@ export class OrdersService {
 
     if (dto.status === OrderStatus.CANCELLED && userRole !== UserRole.ADMIN) {
       throw new ForbiddenException('Тільки адмін може скасовувати заявки');
+    }
+
+    // Чернетки публікує / повертає в чернетки лише адмін (в інтерфейсі це вже так)
+    if (
+      (order.status === OrderStatus.DRAFT || dto.status === OrderStatus.DRAFT) &&
+      userRole !== UserRole.ADMIN
+    ) {
+      throw new ForbiddenException('Тільки адмін може працювати з чернетками');
     }
 
     // Базарні заявки мають власний життєвий цикл (видача → повернення → розрахунок,
@@ -961,6 +988,7 @@ export class OrdersService {
           deliveryPointId: dto.deliveryPointId || null,
         }),
         ...(dto.fopId !== undefined && { fopId: dto.fopId || null }),
+        ...(dto.carrierId !== undefined && { carrierId: dto.carrierId || null }),
         ...(dto.note !== undefined && { note: dto.note || null }),
         ...(dto.plannedDate !== undefined && {
           plannedDate: dto.plannedDate ? new Date(dto.plannedDate) : null,
@@ -975,6 +1003,7 @@ export class OrdersService {
         items: { include: { product: true }, orderBy: { sortOrder: 'asc' } },
         createdBy: { select: { id: true, name: true } },
         fop: true,
+        carrier: true,
         assignedTo: { select: { id: true, name: true } },
       },
     });
@@ -1076,7 +1105,7 @@ export class OrdersService {
       deletedAt: null,
       status: { not: 'CANCELLED' },
       ...(params.form && { form: params.form as Form }),
-      ...(userRole === UserRole.INSPECTOR && { form: Form.FORM_1 }),
+      ...(isForm1OnlyRole(userRole) && { form: Form.FORM_1 }),
       // fopId: 'none' = показати тільки заявки без ФОПа; будь-який uuid = конкретний ФОП
       ...(params.fopId === 'none'
         ? { fopId: null }
@@ -1118,8 +1147,8 @@ export class OrdersService {
       const totalNoVat = o.items.reduce((s, i) => {
         return s + r2(Number(i.actualWeight ?? i.plannedWeight) * Number(i.pricePerKg ?? 0));
       }, 0);
-      const totalWithVat = Number((totalNoVat * 1.2).toFixed(2));
-      const vat = Number((totalWithVat - totalNoVat).toFixed(2));
+      const totalWithVat = r2(totalNoVat * 1.2);
+      const vat = r2(totalWithVat - totalNoVat);
 
       const clientName = o.client.group
         ? `${o.client.name} (${o.client.group.name})`
@@ -1142,7 +1171,7 @@ export class OrdersService {
 
     const grandNoVat = rows.reduce((s, r) => s + r.totalNoVat, 0);
     const grandWithVat = rows.reduce((s, r) => s + r.totalWithVat, 0);
-    const grandVat = Number((grandWithVat - grandNoVat).toFixed(2));
+    const grandVat = r2(grandWithVat - grandNoVat);
 
     let fopName: string | null = null;
     if (params.fopId === 'none') {
@@ -1167,11 +1196,12 @@ export class OrdersService {
     };
   }
 
-  async getSuppliersReport(params: { from: string; to: string }) {
+  async getSuppliersReport(params: { from: string; to: string; form?: Form }) {
     const movements = await this.prisma.stockMovement.findMany({
       where: {
         type: 'IN',
         supplierId: { not: null },
+        ...(params.form && { form: params.form }),
         createdAt: {
           ...(params.from && { gte: new Date(params.from) }),
           ...(params.to && {
@@ -1243,18 +1273,31 @@ export class OrdersService {
   }
 
   // ─── Розрахунок з клієнтами ────────────────────────────────────────────────
-  async getClientSettlements(params: { from: string; to: string }) {
+  async getClientSettlements(params: { from: string; to: string; fopId?: string }) {
     const fromDate = new Date(params.from + 'T00:00:00');
     const toDate = new Date(params.to + 'T23:59:59');
 
+    // Фільтр за ФОПом — як в акті звірки: ФОП за замовчуванням включає ще й записи без ФОПа
+    const noFop = params.fopId === 'none';
+    const fop = params.fopId && !noFop
+      ? await this.prisma.fop.findUnique({ where: { id: params.fopId } })
+      : null;
+    if (params.fopId && !noFop && !fop) throw new NotFoundException('ФОП не знайдено');
+    const fopWhere = noFop
+      ? { fopId: null }
+      : fop
+        ? (fop.isDefault ? { OR: [{ fopId: fop.id }, { fopId: null }] } : { fopId: fop.id })
+        : {};
+
     const orders = await this.prisma.order.findMany({
-      where: { form: 'FORM_1', status: 'DONE', deletedAt: null },
-      include: { client: true, items: { include: { product: true } } },
+      where: { form: 'FORM_1', status: 'DONE', deletedAt: null, ...fopWhere },
+      include: { client: true, items: { where: { isExcluded: false }, include: { product: true } } },
       orderBy: { invoiceDate: 'asc' },
     });
 
     const allPayments = await this.prisma.clientPayment.findMany({
-      include: { client: true },
+      where: { ...fopWhere },
+      include: { client: true, fop: { select: { name: true } } },
       orderBy: { paymentDate: 'asc' },
     });
 
@@ -1312,6 +1355,11 @@ export class OrdersService {
           amount: Number(p.amount),
           note: p.note,
           orderNumber: null,
+          paymentDate: p.paymentDate,
+          fopId: p.fopId,
+          fopName: p.fop?.name ?? null,
+          docNumber: p.docNumber,
+          invoiceRef: p.invoiceRef,
         })),
       ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
@@ -1459,7 +1507,7 @@ export class OrdersService {
           id: o.id,
           date,
           document: `Реалізація (${num} від ${fmt(date)})`,
-          debit: Number((noVat * 1.2).toFixed(2)),
+          debit: r2(noVat * 1.2),
           credit: 0,
           kind: 'order' as const,
           order: { paidAt, dueDate, daysLeft },

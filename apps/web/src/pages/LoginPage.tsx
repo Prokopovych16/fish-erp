@@ -20,8 +20,12 @@ export default function LoginPage() {
       const { data } = await api.post('/auth/login', { email, password });
       setAuth(data.user, data.token);
       navigate('/dashboard');
-    } catch {
-      setError('Невірний email або пароль');
+    } catch (err: any) {
+      setError(
+        err?.response?.status === 429
+          ? err.response.data?.message || 'Забагато спроб входу. Спробуйте пізніше.'
+          : 'Невірний email або пароль',
+      );
     } finally {
       setLoading(false);
     }

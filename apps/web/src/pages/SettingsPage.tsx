@@ -25,7 +25,7 @@ function UserModal({ user, onClose }: { user?: User; onClose: () => void }) {
   const roleDesc: Record<UserRole, string> = {
     ADMIN: 'Повний доступ до всіх функцій',
     WORKER: 'Kanban дошка, фактична вага, справи',
-    ACCOUNTANT: 'Фінанси, архів, звіти',
+    ACCOUNTANT: 'Дашборд і бухгалтерія, лише Форма 1',
     INSPECTOR: 'Тільки Форма 1, без цін',
   };
 
@@ -626,60 +626,132 @@ function SimpleListSection({
 // Перевізник
 // ============================================================
 function CarrierSettings() {
+  type Carrier = { id: string; name: string; edrpou: string | null; isDefault: boolean; isActive: boolean };
   const queryClient = useQueryClient();
-  const [saved, setSaved] = useState(false);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [form, setForm] = useState<{ id?: string; name: string; edrpou: string } | null>(null);
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showInactive, setShowInactive] = useState(false);
 
-  const { data } = useQuery({
-    queryKey: ['settings'],
-    queryFn: () => api.get('/settings').then((r) => r.data),
+  const { data: carriers = [], isLoading } = useQuery<Carrier[]>({
+    queryKey: ['carriers'],
+    queryFn: () => api.get('/carriers').then((r) => r.data),
   });
-  useEffect(() => { if (data) setValues(data); }, [data]);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['carriers'] });
 
-  const fields = [
-    { key: 'carrierName', label: 'Назва перевізника', placeholder: 'ФОП Іваненко Іван Іванович', icon: '🚚' },
-    { key: 'carrierEdrpou', label: 'ЄДРПОУ / ДРФО перевізника', placeholder: '12345678', icon: '📋' },
-  ];
+  const setDefault = useMutation({ mutationFn: (id: string) => api.patch(`/carriers/${id}/default`), onSuccess: refresh });
+  const toggle = useMutation({ mutationFn: (id: string) => api.patch(`/carriers/${id}/toggle`), onSuccess: refresh });
 
   const handleSave = async () => {
-    setLoading(true);
+    if (!form?.name.trim()) return setError('Вкажіть назву перевізника');
+    setLoading(true); setError('');
     try {
-      await api.put('/settings', values);
-      queryClient.invalidateQueries({ queryKey: ['settings'] });
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
+      const body = { name: form.name.trim(), edrpou: form.edrpou.trim() || null };
+      if (form.id) await api.patch(`/carriers/${form.id}`, body);
+      else await api.post('/carriers', body);
+      refresh();
+      setForm(null);
+    } catch (e: any) {
+      setError(e.response?.data?.message || 'Помилка збереження');
     } finally { setLoading(false); }
   };
 
+  const inactiveCount = carriers.filter((c) => !c.isActive).length;
+  const visible = carriers.filter((c) => showInactive || c.isActive);
+  const defaultCarrier = carriers.find((c) => c.isDefault && c.isActive);
+
   return (
     <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-      <div className="px-5 py-4 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100 flex items-center gap-3">
-        <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center text-lg shadow-md shadow-orange-200 shrink-0">🚚</div>
-        <div>
-          <h2 className="font-bold text-gray-800">Автомобільний перевізник</h2>
-          <p className="text-xs text-gray-400 mt-0.5">Підставляється в ТТН. Водій вказується окремо в заявці.</p>
+      <div className="px-5 py-4 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center text-lg shadow-md shadow-orange-200 shrink-0">🚚</div>
+          <div>
+            <h2 className="font-bold text-gray-800">Автомобільні перевізники</h2>
+            <p className="text-xs text-gray-400 mt-0.5">
+              Підставляються в ТТН. За замовчуванням: <b className="text-gray-600">{defaultCarrier?.name ?? 'не обрано'}</b>
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          {inactiveCount > 0 && (
+            <button onClick={() => setShowInactive((v) => !v)}
+              className={`text-xs px-2.5 py-2 rounded-xl border font-medium ${showInactive ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'}`}>
+              {showInactive ? 'Сховати архів' : `Архів (${inactiveCount})`}
+            </button>
+          )}
+          <button onClick={() => { setForm({ name: '', edrpou: '' }); setError(''); }}
+            className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-sm px-3.5 py-2 rounded-xl hover:opacity-90 font-semibold shadow-md shadow-blue-200">
+            + Додати перевізника
+          </button>
         </div>
       </div>
-      <div className="p-5 space-y-3.5">
-        {fields.map((f) => (
-          <div key={f.key} className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gray-50 flex items-center justify-center text-base shrink-0">{f.icon}</div>
-            <div className="flex-1">
-              <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wide mb-1">{f.label}</label>
-              <input value={values[f.key] || ''}
-                onChange={(e) => setValues(prev => ({ ...prev, [f.key]: e.target.value }))}
-                placeholder={f.placeholder}
-                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+
+      {form && (
+        <div className="p-5 border-b border-gray-100 bg-blue-50/50 space-y-3">
+          <div className="text-xs font-bold text-blue-700 uppercase tracking-wide">{form.id ? 'Редагувати перевізника' : 'Новий перевізник'}</div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">Назва перевізника *</label>
+              <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus
+                placeholder="ФОП Іваненко Іван Іванович"
+                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">ЄДРПОУ / ДРФО</label>
+              <input value={form.edrpou} onChange={(e) => setForm({ ...form, edrpou: e.target.value })}
+                placeholder="12345678"
+                className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white" />
+            </div>
+          </div>
+          {error && <div className="text-red-500 text-xs bg-red-50 border border-red-100 px-3 py-2.5 rounded-xl">⚠️ {error}</div>}
+          <div className="flex gap-2">
+            <button onClick={() => setForm(null)} className="flex-1 border border-gray-200 text-gray-600 text-sm px-3 py-2.5 rounded-xl hover:bg-white">Скасувати</button>
+            <button onClick={handleSave} disabled={loading}
+              className="flex-1 bg-blue-600 text-white text-sm px-3 py-2.5 rounded-xl hover:bg-blue-700 disabled:opacity-50 font-semibold">
+              {loading ? 'Збереження...' : 'Зберегти'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="divide-y divide-gray-50">
+        {isLoading ? (
+          <div className="text-center text-gray-400 py-10">Завантаження...</div>
+        ) : visible.length === 0 ? (
+          <div className="text-center py-12">
+            <div className="text-4xl mb-2 opacity-40">🚚</div>
+            <div className="text-sm text-gray-500 font-medium">Перевізників ще немає</div>
+          </div>
+        ) : visible.map((c) => (
+          <div key={c.id} className={`flex flex-wrap items-center gap-3 px-5 py-3.5 hover:bg-gray-50/70 ${!c.isActive ? 'opacity-50' : ''}`}>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-gray-800 truncate">{c.name}</span>
+                {c.isDefault && <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-bold shrink-0">★ За замовчуванням</span>}
+              </div>
+              <div className="text-xs text-gray-400 mt-0.5">ЄДРПОУ/ДРФО: {c.edrpou || '—'}</div>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              {!c.isDefault && c.isActive && (
+                <button onClick={() => setDefault.mutate(c.id)}
+                  className="text-xs bg-amber-50 text-amber-700 px-3 py-1.5 rounded-xl hover:bg-amber-100 font-medium">
+                  ★ За замовчуванням
+                </button>
+              )}
+              <button onClick={() => { setForm({ id: c.id, name: c.name, edrpou: c.edrpou ?? '' }); setError(''); }}
+                className="text-xs bg-gray-100 text-gray-700 px-3 py-1.5 rounded-xl hover:bg-gray-200 font-medium">
+                Редагувати
+              </button>
+              <button onClick={() => toggle.mutate(c.id)}
+                className={`text-xs px-3 py-1.5 rounded-xl font-medium ${c.isActive ? 'bg-red-50 text-red-600 hover:bg-red-100' : 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'}`}>
+                {c.isActive ? 'Деактивувати' : 'Активувати'}
+              </button>
             </div>
           </div>
         ))}
       </div>
-      <div className="px-5 pb-5">
-        <button onClick={handleSave} disabled={loading}
-          className={`w-full text-sm px-4 py-2.5 rounded-xl font-semibold transition-all shadow-md disabled:opacity-50 ${saved ? 'bg-emerald-500 text-white shadow-emerald-200' : 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white hover:opacity-90 shadow-blue-200'}`}>
-          {saved ? '✓ Збережено' : loading ? 'Збереження...' : 'Зберегти'}
-        </button>
+      <div className="px-5 py-3 border-t border-gray-100 text-xs text-gray-400">
+        Перевізник за замовчуванням автоматично підставляється в нові заявки. У конкретній заявці його можна змінити.
       </div>
     </div>
   );

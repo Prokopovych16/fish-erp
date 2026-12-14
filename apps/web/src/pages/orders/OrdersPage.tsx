@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '@/api/axios';
+import { CarrierSelect } from '@/components/CarrierSelect';
 import { useAuthStore } from '@/store/auth';
 import { Order, OrderStatus, Form } from '@/types';
 import { r2, addVat, parseOrderNum } from '@/utils/finance';
@@ -71,6 +72,7 @@ function ShortageModal({ data, onClose, onTransferred, userRole }: {
   const { data: allStock = [] } = useQuery({
     queryKey: ['stock'],
     queryFn: () => api.get('/warehouses/stock/all').then((r) => r.data),
+    enabled: userRole !== 'WORKER', // робітнику склад недоступний — він лише бачить повідомлення
   });
 
   const availableWarehouses = allStock.filter((w: any) => w.isActive && w.id !== data.warehouseId);
@@ -230,9 +232,9 @@ function OrderDetailsModal({ order, onClose, onStatusChange, onUpdateWeights, on
   const deliveryPointId = (order as any).deliveryPointId;
 
   const { data: orderReturns = [] } = useQuery({
-    queryKey: ['order-returns-by-point', deliveryPointId],
-    queryFn: () => api.get(`/client-returns/pending-by-point/${deliveryPointId}`).then(r => r.data),
-    enabled: !!deliveryPointId,
+    queryKey: ['order-returns-by-point', deliveryPointId, order.clientId],
+    queryFn: () => api.get(`/client-returns/pending-by-point/${deliveryPointId || 'none'}`, { params: { clientId: order.clientId } }).then(r => r.data),
+    enabled: !!(deliveryPointId || order.clientId),
   });
 
   const handleProcessReturn = async (retId: string) => {
@@ -247,7 +249,7 @@ function OrderDetailsModal({ order, onClose, onStatusChange, onUpdateWeights, on
           actualQty: Number(returnWeights[item.id] || item.goodQty),
         })),
       });
-      queryClient.invalidateQueries({ queryKey: ['order-returns-by-point', deliveryPointId] });
+      queryClient.invalidateQueries({ queryKey: ['order-returns-by-point'] });
       queryClient.invalidateQueries({ queryKey: ['stock'] });
       queryClient.invalidateQueries({ queryKey: ['client-returns'] });
     } catch (e: any) {
@@ -797,14 +799,15 @@ function CreateOrderModal({ onClose, onCreated, defaultBazaar }: { onClose: () =
   const [resolvedReturnIds, setResolvedReturnIds] = useState<Set<string>>(new Set());
   const [invoiceDate, setInvoiceDate] = useState('');
   const [fopId, setFopId] = useState<string | null>(null);
+  const [carrierId, setCarrierId] = useState<string | undefined>(undefined);
   const [imageLoading, setImageLoading] = useState(false);
   const [imageError, setImageError] = useState('');
   const [imageWarnings, setImageWarnings] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { data: pendingReturns = [] } = useQuery({
-    queryKey: ['client-returns-pending-point', deliveryPointId],
-    queryFn: () => api.get(`/client-returns/pending-by-point/${deliveryPointId}`).then(r => r.data),
-    enabled: !!deliveryPointId,
+    queryKey: ['client-returns-pending-point', deliveryPointId, clientId],
+    queryFn: () => api.get(`/client-returns/pending-by-point/${deliveryPointId || 'none'}`, { params: { clientId } }).then(r => r.data),
+    enabled: !!(deliveryPointId || clientId),
   });
 
   const { data: clients } = useQuery({ queryKey: ['clients'], queryFn: () => api.get('/clients').then((r) => r.data) });
@@ -971,7 +974,7 @@ function CreateOrderModal({ onClose, onCreated, defaultBazaar }: { onClose: () =
     try {
       await api.patch(`/client-returns/${retId}/resolve`);
       setResolvedReturnIds(prev => new Set(prev).add(retId));
-      queryClient.invalidateQueries({ queryKey: ['client-returns-pending-point', deliveryPointId] });
+      queryClient.invalidateQueries({ queryKey: ['client-returns-pending-point'] });
     } catch {
       // тихо ігноруємо
     }
@@ -989,7 +992,7 @@ function CreateOrderModal({ onClose, onCreated, defaultBazaar }: { onClose: () =
   const totalSum = items.reduce((s, i) => {
     if (i.displayUnit !== getUnit(i.productId)) return s;
     const price = getPriceForProduct(i.productId);
-    return s + (price ? price * (Number(i.plannedWeight) || 0) : 0);
+    return s + (price ? r2(price * (Number(i.plannedWeight) || 0)) : 0);
   }, 0);
   const handleAddPoint = async () => {
     if (!newPointName.trim()) return;
@@ -1016,6 +1019,7 @@ function CreateOrderModal({ onClose, onCreated, defaultBazaar }: { onClose: () =
         plannedDate: customDate || undefined,
         invoiceDate: invoiceDate || undefined,
         fopId: fopId || undefined,
+        carrierId: carrierId || undefined, // порожньо — сервер підставить перевізника за замовчуванням
         items: isDraft
           ? items.filter((i) => i.productId && i.plannedWeight).map((i) => ({ productId: i.productId, plannedWeight: Number(i.plannedWeight), displayUnit: i.displayUnit }))
           : items.map((i) => ({ productId: i.productId, plannedWeight: Number(i.plannedWeight), displayUnit: i.displayUnit })),
@@ -1300,6 +1304,8 @@ function CreateOrderModal({ onClose, onCreated, defaultBazaar }: { onClose: () =
               </select>
             </div>
           )}
+          <CarrierSelect value={carrierId} onChange={setCarrierId} autoDefault
+            className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 bg-white" />
           <div onClick={() => { setIsBazaar(!isBazaar); if (!isBazaar) setIsDraft(false); }}
             className={`flex items-center gap-3 p-3.5 rounded-xl border-2 cursor-pointer select-none ${isBazaar ? 'border-orange-400 bg-orange-50' : 'border-gray-200 bg-gray-50 hover:border-gray-300'}`}>
             <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 ${isBazaar ? 'bg-orange-500 border-orange-500' : 'border-gray-300 bg-white'}`}>
@@ -1387,6 +1393,7 @@ function EditOrderModal({ order, onClose, onSaved }: { order: Order; onClose: ()
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [fopId, setFopId] = useState<string | null>((order as any).fopId || null);
+  const [carrierId, setCarrierId] = useState<string | undefined>((order as any).carrierId ?? '');
 
   const { data: clients } = useQuery({ queryKey: ['clients'], queryFn: () => api.get('/clients').then((r) => r.data) });
   const { data: products } = useQuery({ queryKey: ['products-active'], queryFn: () => api.get('/products/active').then((r) => r.data) });
@@ -1413,14 +1420,19 @@ function EditOrderModal({ order, onClose, onSaved }: { order: Order; onClose: ()
     return p?.unit ?? 'кг';
   };
 
-  const totalWeight = items.reduce((s, i) => s + (Number(i.plannedWeight) || 0), 0);
-  const totalSum = items.reduce((s, i) => {
+  // Виключені позиції не входять у накладну — не рахуємо їх ні у вагу, ні в суму.
+  // Якщо фактична вага вже є — рахуємо по ній (так само, як у PDF-накладній).
+  const lineWeight = (i: { plannedWeight: string; actualWeight: string }) =>
+    Number(i.actualWeight !== '' ? i.actualWeight : i.plannedWeight) || 0;
+  const activeEditItems = items.filter((i) => !i.isExcluded);
+  const totalWeight = activeEditItems.reduce((s, i) => s + lineWeight(i), 0);
+  const totalSum = r2(activeEditItems.reduce((s, i) => {
     if (i.displayUnit !== getUnit(i.productId)) return s;
     const effectivePrice = (i.pricePerKg && Number(i.pricePerKg) > 0)
       ? Number(i.pricePerKg)
       : getPriceForProduct(i.productId);
-    return s + r2(effectivePrice ? effectivePrice * (Number(i.plannedWeight) || 0) : 0);
-  }, 0);
+    return s + r2(effectivePrice ? effectivePrice * lineWeight(i) : 0);
+  }, 0));
 
   const handleSave = async () => {
     if (!clientId) return setError('Оберіть клієнта');
@@ -1438,6 +1450,7 @@ function EditOrderModal({ order, onClose, onSaved }: { order: Order; onClose: ()
         plannedDate: plannedDate || undefined,
         invoiceDate: invoiceDate || undefined,
         fopId: fopId || null,
+        carrierId: carrierId || null,
         ...(!itemsLocked && {
           items: items
             .filter((i) => !i.isExcluded && i.productId && i.plannedWeight)
@@ -1560,6 +1573,8 @@ function EditOrderModal({ order, onClose, onSaved }: { order: Order; onClose: ()
               </select>
             </div>
           )}
+          <CarrierSelect value={carrierId} onChange={setCarrierId}
+            labelClassName="block text-xs font-bold text-gray-500 uppercase tracking-wide mb-1.5" />
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-bold text-gray-500 uppercase tracking-wide">Позиції</label>
@@ -1590,8 +1605,8 @@ function EditOrderModal({ order, onClose, onSaved }: { order: Order; onClose: ()
                   const effectivePrice = (item.pricePerKg && Number(item.pricePerKg) > 0)
                     ? Number(item.pricePerKg)
                     : clientPrice;
-                  const lineSum = canCalcPrice && effectivePrice && item.plannedWeight
-                    ? effectivePrice * Number(item.plannedWeight)
+                  const lineSum = canCalcPrice && effectivePrice && lineWeight(item)
+                    ? r2(effectivePrice * lineWeight(item))
                     : null;
                   if (item.isExcluded) {
                     return (
@@ -1991,13 +2006,13 @@ function BazaarReturnModal({ order, onClose, onSettled }: { order: Order; onClos
   const [settled, setSettled] = useState(false);
   const displayNumber = (order as any).numberForm ?? order.number;
 
-  const rows = order.items.map((item) => {
+  const rows = order.items.filter((i) => !(i as any).isExcluded).map((item) => {
     const issued = Number(item.plannedWeight);
     const returnedStr = returns[item.id];
     const returned = returnedStr === '' ? null : Number(returnedStr);
     const sold = returned != null ? Math.max(issued - returned, 0) : null;
     const price = Number(item.pricePerKg ?? 0);
-    const sum = sold != null && price > 0 ? sold * price : null;
+    const sum = sold != null && price > 0 ? r2(sold * price) : null;
     return { item, issued, returned, sold, price, sum };
   });
 

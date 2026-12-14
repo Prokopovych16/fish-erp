@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma.service';
 
@@ -13,7 +14,7 @@ export class ClientReturnsService {
 
   async create(dto: {
     clientId: string;
-    deliveryPointId: string; // ← НОВЕ (обов'язкове)
+    deliveryPointId?: string | null; // необов'язкове
     note?: string;
     items: {
       productId: string;
@@ -22,6 +23,9 @@ export class ClientReturnsService {
       warehouseId: string;
     }[];
   }) {
+    if (!dto.clientId) throw new BadRequestException('Оберіть клієнта');
+    if (!dto.items?.length) throw new BadRequestException('Додайте хоча б одну позицію');
+
     const itemsWithWaste = dto.items.map((i) => ({
       ...i,
       wasteQty: i.totalQty - i.goodQty,
@@ -30,7 +34,7 @@ export class ClientReturnsService {
     const clientReturn = await this.prisma.clientReturn.create({
       data: {
         clientId: dto.clientId,
-        deliveryPointId: dto.deliveryPointId, // ← НОВЕ
+        deliveryPointId: dto.deliveryPointId || null, // магазин необов'язковий (у клієнта може не бути точок)
         note: dto.note,
         items: {
           create: itemsWithWaste.map((i) => ({
@@ -106,9 +110,39 @@ export class ClientReturnsService {
     return clientReturn;
   }
 
-  async findAll(params?: { clientId?: string; resolved?: boolean }) {
+  // Інспектор бачить лише повернення без заявки або прив'язані до заявок 1-ї форми
+  private form1Where(form1Only?: boolean) {
+    return form1Only
+      ? { OR: [{ orderId: null }, { order: { form: 'FORM_1' as const } }] }
+      : {};
+  }
+
+  async assertForm1(id: string, orderId?: string) {
+    const ret = await this.prisma.clientReturn.findUnique({
+      where: { id },
+      select: { order: { select: { form: true } } },
+    });
+    if (!ret) throw new NotFoundException('Повернення не знайдено');
+    if (ret.order && ret.order.form !== 'FORM_1')
+      throw new ForbiddenException('Недостатньо прав');
+    if (orderId) {
+      const order = await this.prisma.order.findUnique({
+        where: { id: orderId },
+        select: { form: true },
+      });
+      if (!order || order.form !== 'FORM_1')
+        throw new ForbiddenException('Недостатньо прав');
+    }
+  }
+
+  async findAll(params?: {
+    clientId?: string;
+    resolved?: boolean;
+    form1Only?: boolean;
+  }) {
     return await this.prisma.clientReturn.findMany({
       where: {
+        ...this.form1Where(params?.form1Only),
         ...(params?.clientId && { clientId: params.clientId }),
         ...(params?.resolved !== undefined && {
           resolvedAt: params.resolved ? { not: null } : null,
@@ -123,9 +157,9 @@ export class ClientReturnsService {
     });
   }
 
-  async getPendingForClient(clientId: string) {
+  async getPendingForClient(clientId: string, form1Only?: boolean) {
     return await this.prisma.clientReturn.findMany({
-      where: { clientId, resolvedAt: null },
+      where: { clientId, resolvedAt: null, ...this.form1Where(form1Only) },
       include: {
         deliveryPoint: { select: { id: true, name: true } }, // ← НОВЕ
         items: { include: { product: true } },
@@ -135,9 +169,26 @@ export class ClientReturnsService {
   }
 
   // ← НОВИЙ МЕТОД: повернення по конкретній точці доставки
-  async getPendingForDeliveryPoint(deliveryPointId: string) {
+  // deliveryPointId = 'none' — лише повернення клієнта без магазину.
+  // Якщо передано clientId — додаються ще й повернення цього клієнта без магазину
+  // (у клієнта може не бути точок доставки).
+  async getPendingForDeliveryPoint(
+    deliveryPointId: string,
+    form1Only?: boolean,
+    clientId?: string,
+  ) {
+    const noPoint = deliveryPointId === 'none' || !deliveryPointId;
+    if (noPoint && !clientId) return [];
+    const pointWhere = noPoint
+      ? { clientId, deliveryPointId: null }
+      : clientId
+        ? { OR: [{ deliveryPointId }, { clientId, deliveryPointId: null }] }
+        : { deliveryPointId };
     return await this.prisma.clientReturn.findMany({
-      where: { deliveryPointId, resolvedAt: null },
+      where: {
+        AND: [pointWhere, this.form1Where(form1Only)],
+        resolvedAt: null,
+      },
       include: {
         items: {
           include: {

@@ -68,7 +68,8 @@ export function ReturnModal({ onClose }: { onClose: () => void }) {
 
   const handleSave = async () => {
     if (!clientId) return setError('Оберіть клієнта');
-    if (!deliveryPointId) return setError('Оберіть магазин (точку доставки)'); // ← НОВЕ
+    // Магазин обов'язковий лише якщо в клієнта є активні точки доставки
+    if (!deliveryPointId && activeDeliveryPoints.length > 0) return setError('Оберіть магазин (точку доставки)');
     if (items.some(i => !i.productId || !i.totalQty || !i.goodQty || !i.warehouseId)) {
       return setError('Заповніть всі поля у кожному рядку');
     }
@@ -79,7 +80,7 @@ export function ReturnModal({ onClose }: { onClose: () => void }) {
     try {
       await api.post('/client-returns', {
         clientId,
-        deliveryPointId, // ← НОВЕ
+        deliveryPointId: deliveryPointId || null,
         note: note || undefined,
         items: items.map(i => ({
           productId: i.productId,
@@ -135,16 +136,16 @@ export function ReturnModal({ onClose }: { onClose: () => void }) {
 
             <div>
               <label className="block text-xs font-bold text-gray-500 uppercase tracking-wide mb-1.5">
-                Магазин *
+                Магазин{activeDeliveryPoints.length > 0 ? ' *' : ''}
               </label>
               <select
                 value={deliveryPointId}
                 onChange={e => setDeliveryPointId(e.target.value)}
-                disabled={!clientId}
+                disabled={!clientId || activeDeliveryPoints.length === 0}
                 className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100 disabled:text-gray-400"
               >
                 <option value="">
-                  {!clientId ? 'Спочатку оберіть клієнта' : 'Оберіть магазин...'}
+                  {!clientId ? 'Спочатку оберіть клієнта' : activeDeliveryPoints.length === 0 ? 'Без магазину' : 'Оберіть магазин...'}
                 </option>
                 {activeDeliveryPoints.map((dp: any) => (
                   <option key={dp.id} value={dp.id}>
@@ -153,8 +154,8 @@ export function ReturnModal({ onClose }: { onClose: () => void }) {
                 ))}
               </select>
               {clientId && activeDeliveryPoints.length === 0 && (
-                <p className="text-xs text-orange-500 mt-1">
-                  ⚠️ У клієнта немає активних точок доставки
+                <p className="text-xs text-gray-500 mt-1">
+                  У клієнта немає точок доставки — повернення буде збережено без магазину
                 </p>
               )}
             </div>

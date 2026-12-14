@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '@/api/axios';
+import { SecureHtml, hydrateSecureImages, serializeSecureHtml } from '@/components/SecureHtml';
 import { useAuthStore } from '@/store/auth';
 
 interface Ingredient { name: string; amount: string }
@@ -50,11 +51,14 @@ function RichTextEditor({ initialValue, onChange }: { initialValue: string; onCh
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    if (editorRef.current) editorRef.current.innerHTML = initialValue || '';
+    if (editorRef.current) {
+      editorRef.current.innerHTML = initialValue || '';
+      hydrateSecureImages(editorRef.current);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleInput = () => onChange(editorRef.current?.innerHTML || '');
+  const handleInput = () => onChange(serializeSecureHtml(editorRef.current));
 
   const exec = (cmd: string, val?: string) => {
     editorRef.current?.focus();
@@ -74,6 +78,7 @@ function RichTextEditor({ initialValue, onChange }: { initialValue: string; onCh
       });
       editorRef.current?.focus();
       document.execCommand('insertHTML', false, `<img src="${res.data.url}" style="max-width:420px;width:100%;border-radius:12px;margin:8px 0;" />`);
+      hydrateSecureImages(editorRef.current);
       handleInput();
     } catch {
       alert('Помилка завантаження зображення');
@@ -601,10 +606,10 @@ export default function RecipesPage() {
                       </div>
                     </div>
                   )}
-                  <div
+                  <SecureHtml
                     className="prose-recipe text-sm text-gray-700 border border-gray-100 rounded-2xl px-4 py-3 bg-gray-50/40"
                     style={{ lineHeight: 1.6 }}
-                    dangerouslySetInnerHTML={{ __html: selectedStage.content || '<p class="text-gray-400">Опис ще не додано</p>' }}
+                    html={selectedStage.content || '<p class="text-gray-400">Опис ще не додано</p>'}
                   />
                   <div className="text-[11px] text-gray-300 text-right">
                     Оновлено: {new Date(selectedStage.updatedAt).toLocaleString('uk-UA')}
@@ -646,10 +651,10 @@ export default function RecipesPage() {
                       </div>
                     </div>
                   )}
-                  <div
+                  <SecureHtml
                     className="prose-recipe text-sm text-gray-700 border border-gray-100 rounded-2xl px-4 py-3 bg-gray-50/40"
                     style={{ lineHeight: 1.6 }}
-                    dangerouslySetInnerHTML={{ __html: selectedStage.content || '<p class="text-gray-400">Опис ще не додано</p>' }}
+                    html={selectedStage.content || '<p class="text-gray-400">Опис ще не додано</p>'}
                   />
                   <div className="text-[11px] text-gray-300 text-right">
                     Оновлено: {new Date(selectedStage.updatedAt).toLocaleString('uk-UA')}

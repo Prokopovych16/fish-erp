@@ -9,6 +9,7 @@ import {
   Query,
   UseGuards,
   HttpCode,
+  Request,
 } from '@nestjs/common';
 import { ClientsService } from './clients.service';
 import { CreateClientDto } from './dto/create-client.dto';
@@ -16,15 +17,17 @@ import { UpdateClientDto } from './dto/update-client.dto';
 import { UpsertPricesDto } from './dto/upsert-price.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
+import { Roles, OFFICE_ROLES, ALL_ROLES, isForm1OnlyRole, NO_ACCOUNTANT_ROLES } from '../auth/roles.decorator';
 import { UserRole, Form } from '@prisma/client';
 
 @UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(...OFFICE_ROLES) // робітнику недоступно; зміни — лише ADMIN (на методах)
 @Controller('clients')
 export class ClientsController {
   constructor(private clientsService: ClientsService) {}
 
   // ─── Groups ───────────────────────────────────────────────────
+  @Roles(...NO_ACCOUNTANT_ROLES)
   @Get('groups')
   findAllGroups() {
     return this.clientsService.findAllGroups();
@@ -55,9 +58,10 @@ export class ClientsController {
   }
 
   // GET /api/clients/:id — один клієнт з прайсами
+  @Roles(...NO_ACCOUNTANT_ROLES)
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.clientsService.findOne(id);
+  findOne(@Param('id') id: string, @Request() req) {
+    return this.clientsService.findOne(id, isForm1OnlyRole(req.user.role) ? Form.FORM_1 : undefined);
   }
 
   // POST /api/clients — тільки ADMIN
@@ -76,6 +80,15 @@ export class ClientsController {
     return this.clientsService.bulkUpsertPrices(dto);
   }
 
+  // POST /api/clients/copy-prices — скопіювати весь прайс (у т.ч. Ф1 → Ф2) одному чи кільком клієнтам
+  @Roles(UserRole.ADMIN)
+  @Post('copy-prices')
+  copyPrices(
+    @Body() dto: { sourceClientId: string; sourceForm: string; targetClientIds: string[]; targetForm: string; mode?: 'merge' | 'replace' },
+  ) {
+    return this.clientsService.copyPrices(dto);
+  }
+
   // PATCH /api/clients/:id — тільки ADMIN
   @Roles(UserRole.ADMIN)
   @Patch(':id')
@@ -92,9 +105,10 @@ export class ClientsController {
 
   // GET /api/clients/:id/prices?form=FORM_1 — прайс клієнта
   // form — необов'язковий query параметр
+  @Roles(...NO_ACCOUNTANT_ROLES)
   @Get(':id/prices')
-  getPrices(@Param('id') id: string, @Query('form') form?: Form) {
-    return this.clientsService.getPrices(id, form);
+  getPrices(@Param('id') id: string, @Request() req, @Query('form') form?: Form) {
+    return this.clientsService.getPrices(id, isForm1OnlyRole(req.user.role) ? Form.FORM_1 : form);
   }
 
   // PUT /api/clients/:id/prices — зберегти ціни
@@ -121,6 +135,7 @@ export class ClientsController {
     return this.clientsService.getDeliveryPoints(id);
   }
 
+  @Roles(UserRole.ADMIN)
   @Post(':id/delivery-points')
   createDeliveryPoint(
     @Param('id') id: string,
@@ -129,6 +144,7 @@ export class ClientsController {
     return this.clientsService.createDeliveryPoint(id, dto);
   }
 
+  @Roles(UserRole.ADMIN)
   @Patch('delivery-points/:pointId')
   updateDeliveryPoint(
     @Param('pointId') pointId: string,
@@ -137,6 +153,7 @@ export class ClientsController {
     return this.clientsService.updateDeliveryPoint(pointId, dto);
   }
 
+  @Roles(UserRole.ADMIN)
   @Patch('delivery-points/:pointId/toggle')
   toggleDeliveryPoint(@Param('pointId') pointId: string) {
     return this.clientsService.toggleDeliveryPoint(pointId);

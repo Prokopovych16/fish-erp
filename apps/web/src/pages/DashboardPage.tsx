@@ -185,7 +185,7 @@ function WorkerDashboard() {
 // ============================================================
 function AdminDashboard() {
   const { user } = useAuthStore();
-  const isInspector = user?.role === 'INSPECTOR';
+  const isInspector = user?.role === 'INSPECTOR' || user?.role === 'ACCOUNTANT'; // лише Форма 1
   const [period, setPeriod] = useState<'today' | 'week' | 'month'>('month');
 
   const getDateRange = () => {

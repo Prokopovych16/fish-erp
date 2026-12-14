@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import api from '@/api/axios';
+import { SecureHtml } from '@/components/SecureHtml';
 import { useAuthStore } from '@/store/auth';
 
 type Priority = 'LOW' | 'NORMAL' | 'HIGH';
@@ -300,10 +301,10 @@ function RecipeStagePreviewModal({ stage, onClose }: { stage: RecipeStageRef; on
               </div>
             </div>
           )}
-          <div
+          <SecureHtml
             className="prose-recipe text-sm text-gray-700 border border-gray-100 rounded-2xl px-4 py-3 bg-gray-50/40"
             style={{ lineHeight: 1.6 }}
-            dangerouslySetInnerHTML={{ __html: stage.content || '<p class="text-gray-400">Опис відсутній</p>' }}
+            html={stage.content || '<p class="text-gray-400">Опис відсутній</p>'}
           />
         </div>
         <div className="px-5 py-4 border-t shrink-0">

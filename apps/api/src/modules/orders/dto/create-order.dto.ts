@@ -73,4 +73,8 @@ export class CreateOrderDto {
   @IsOptional()
   @IsString()
   fopId?: string;
+
+  @IsOptional()
+  @IsString()
+  carrierId?: string | null; // перевізник для ТТН; не передано — перевізник за замовчуванням
 }

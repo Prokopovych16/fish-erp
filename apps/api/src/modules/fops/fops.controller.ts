@@ -2,10 +2,11 @@ import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@n
 import { FopsService, FopDto } from './fops.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
+import { Roles, OFFICE_ROLES, ALL_ROLES } from '../auth/roles.decorator';
 import { UserRole } from '@prisma/client';
 
 @UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(...OFFICE_ROLES) // робітнику недоступно; зміни — лише ADMIN (на методах)
 @Controller('fops')
 export class FopsController {
   constructor(private fopsService: FopsService) {}

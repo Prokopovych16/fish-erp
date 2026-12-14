@@ -12,6 +12,7 @@ import { DocumentsModule } from './modules/documents/documents.module';
 import { StatisticsModule } from './modules/statistics/statistics.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { DriversModule } from './modules/drivers/drivers.module';
+import { CarriersModule } from './modules/carriers/carriers.module';
 import { ProductionCalcModule } from './modules/production-calc/production-calc.module';
 import { ClientReturnsModule } from './modules/client-returns/client-returns.module';
 import { CashModule } from './modules/cash/cash.module';
@@ -23,6 +24,7 @@ import { RecipesModule } from './modules/recipes/recipes.module';
 import { BomModule } from './modules/bom/bom.module';
 import { ForecastModule } from './modules/forecast/forecast.module';
 import { BazaarAssortmentModule } from './modules/bazaar-assortment/bazaar-assortment.module';
+import { BalancesModule } from './modules/balances/balances.module';
 
 @Module({
   imports: [
@@ -39,6 +41,7 @@ import { BazaarAssortmentModule } from './modules/bazaar-assortment/bazaar-assor
     StatisticsModule,
     AuditModule,
     DriversModule,
+    CarriersModule,
     ProductionCalcModule,
     ClientReturnsModule,
     CashModule,
@@ -50,6 +53,7 @@ import { BazaarAssortmentModule } from './modules/bazaar-assortment/bazaar-assor
     BomModule,
     ForecastModule,
     BazaarAssortmentModule,
+    BalancesModule,
   ],
 })
 export class AppModule {}

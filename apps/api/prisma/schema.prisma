@@ -360,8 +360,10 @@ model SupplierInvoice {
   note          String?
   createdById   String
   createdAt     DateTime @default(now())
+  fopId         String?
 
   supplier  Supplier              @relation(fields: [supplierId], references: [id])
+  fop       Fop?                  @relation(fields: [fopId], references: [id], onDelete: SetNull)
   warehouse Warehouse             @relation(fields: [warehouseId], references: [id])
   createdBy User                  @relation(fields: [createdById], references: [id])
   items     SupplierInvoiceItem[]
@@ -370,6 +372,7 @@ model SupplierInvoice {
 
   @@index([supplierId])
   @@index([invoiceDate])
+  @@index([fopId])
 }
 
 model SupplierInvoiceItem {
@@ -431,6 +434,8 @@ model Order {
 
   fopId       String?
   fop         Fop?            @relation(fields: [fopId], references: [id])
+  carrierId   String?
+  carrier     Carrier?        @relation(fields: [carrierId], references: [id], onDelete: SetNull)
   paidAt      DateTime? // бухгалтер відмітив накладну як оплачену
   client     Client          @relation(fields: [clientId], references: [id])
   createdBy  User            @relation("CreatedBy", fields: [createdById], references: [id])
@@ -442,6 +447,7 @@ model Order {
   @@index([status, deletedAt])
   @@index([form, deletedAt])
   @@index([form, numberForm])
+  @@index([carrierId])
   @@index([clientId])
   @@index([createdAt])
   @@index([completedAt])
@@ -501,6 +507,19 @@ model AuditLog {
   @@index([action, createdAt])
   @@index([entityId])
   @@index([createdAt])
+}
+
+// Автомобільні перевізники (для ТТН). Один може бути за замовчуванням.
+model Carrier {
+  id        String   @id @default(uuid())
+  name      String
+  edrpou    String?
+  isDefault Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  orders    Order[]
+
+  @@index([isActive])
 }
 
 model Driver {
@@ -715,6 +734,8 @@ model Fop {
   createdAt   DateTime @default(now())
   orders      Order[]
   clientPayments ClientPayment[]
+  supplierInvoices SupplierInvoice[]
+  supplierPayments SupplierPayment[]
 }
 
 // ─── Розрахунки з постачальниками ────────────────────────────────────────────
@@ -726,10 +747,15 @@ model SupplierPayment {
   paymentDate DateTime
   createdById String
   createdAt   DateTime @default(now())
+  fopId       String?
+  docNumber   String?
+  invoiceRef  String?
 
   supplier  Supplier @relation(fields: [supplierId], references: [id])
   createdBy User     @relation(fields: [createdById], references: [id])
+  fop       Fop?     @relation(fields: [fopId], references: [id], onDelete: SetNull)
 
   @@index([supplierId])
   @@index([paymentDate])
+  @@index([fopId])
 }

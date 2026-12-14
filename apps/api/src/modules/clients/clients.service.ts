@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../prisma.service';
 import { CreateClientDto } from './dto/create-client.dto';
 import { UpdateClientDto } from './dto/update-client.dto';
@@ -37,11 +37,12 @@ export class ClientsService {
   }
 
   // Отримати одного клієнта з його прайсами
-  async findOne(id: string) {
+  async findOne(id: string, form?: Form) {
     const client = await this.prisma.client.findUnique({
       where: { id },
       include: {
         prices: {
+          ...(form && { where: { form } }), // інспектор — лише ціни Ф1
           include: {
             product: true, // підтягуємо дані продукту до кожного прайсу
           },
@@ -147,6 +148,55 @@ export class ClientsService {
 
     await this.prisma.$transaction(operations);
     return { message: 'Ціни оновлено', clientsCount: dto.clientIds.length };
+  }
+
+  // Копіювання всього прайсу: від клієнта (форма) → до клієнтів (форма).
+  // mode 'merge' — додати/оновити ціни; 'replace' — прайс цільової форми стає точною копією
+  // (ціни на товари, яких немає в джерелі, видаляються).
+  async copyPrices(dto: {
+    sourceClientId: string;
+    sourceForm: string;
+    targetClientIds: string[];
+    targetForm: string;
+    mode?: 'merge' | 'replace';
+  }) {
+    const forms = ['FORM_1', 'FORM_2'];
+    if (!dto.sourceClientId) throw new BadRequestException('Оберіть клієнта-джерело');
+    if (!forms.includes(dto.sourceForm) || !forms.includes(dto.targetForm)) {
+      throw new BadRequestException('Невірна форма');
+    }
+    const targets = [...new Set(dto.targetClientIds ?? [])].filter(
+      // той самий клієнт — лише якщо копіюємо між різними формами
+      (id) => id !== dto.sourceClientId || dto.sourceForm !== dto.targetForm,
+    );
+    if (!targets.length) throw new BadRequestException('Оберіть, кому копіювати прайс');
+
+    const source = await this.prisma.clientPrice.findMany({
+      where: { clientId: dto.sourceClientId, form: dto.sourceForm as any },
+      select: { productId: true, price: true },
+    });
+    if (!source.length) throw new BadRequestException('У клієнта-джерела немає цін для обраної форми');
+
+    const existing = await this.prisma.client.count({ where: { id: { in: targets } } });
+    if (existing !== targets.length) throw new NotFoundException('Клієнта не знайдено');
+
+    const productIds = source.map((p) => p.productId);
+    const ops = targets.flatMap((clientId) => [
+      ...(dto.mode === 'replace'
+        ? [this.prisma.clientPrice.deleteMany({
+            where: { clientId, form: dto.targetForm as any, productId: { notIn: productIds } },
+          })]
+        : []),
+      ...source.map((p) =>
+        this.prisma.clientPrice.upsert({
+          where: { clientId_productId_form: { clientId, productId: p.productId, form: dto.targetForm as any } },
+          update: { price: p.price },
+          create: { clientId, productId: p.productId, price: p.price, form: dto.targetForm as any },
+        }),
+      ),
+    ]);
+    await this.prisma.$transaction(ops);
+    return { message: 'Прайс скопійовано', clientsCount: targets.length, pricesCount: source.length };
   }
 
   async deletePrice(clientId: string, productId: string, form: string) {

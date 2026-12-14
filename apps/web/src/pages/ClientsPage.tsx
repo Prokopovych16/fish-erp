@@ -9,85 +9,143 @@ const getAvatarColor = (name: string) => {
   return colors[name.charCodeAt(0) % colors.length];
 };
 
+// ─── Спільні елементи копіювання прайсу ──────────────────────────────────────
+const FORM_LABEL: Record<Form, string> = { FORM_1: 'Ф1 (безнал)', FORM_2: 'Ф2 (готівка)' };
+
+function FormToggle({ value, onChange }: { value: Form; onChange: (f: Form) => void }) {
+  return (
+    <div className="flex rounded-xl border border-gray-200 overflow-hidden text-sm">
+      {(['FORM_1', 'FORM_2'] as Form[]).map((f) => (
+        <button key={f} type="button" onClick={() => onChange(f)}
+          className={`flex-1 py-2 font-semibold transition-colors ${value === f ? (f === 'FORM_1' ? 'bg-blue-600 text-white' : 'bg-orange-500 text-white') : 'bg-white text-gray-600 hover:bg-gray-50'}`}>
+          {FORM_LABEL[f]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function CopyModeToggle({ value, onChange }: { value: 'merge' | 'replace'; onChange: (m: 'merge' | 'replace') => void }) {
+  return (
+    <div className="space-y-1.5">
+      {([
+        ['merge', 'Додати й оновити', 'Ціни з прайсу джерела перезапишуть однакові товари, інші ціни лишаться'],
+        ['replace', 'Замінити повністю', 'Прайс стане точною копією — ціни на інші товари буде видалено'],
+      ] as const).map(([m, title, hint]) => (
+        <label key={m} className={`flex items-start gap-2 px-3 py-2 rounded-xl border cursor-pointer ${value === m ? 'border-blue-300 bg-blue-50' : 'border-gray-200 hover:bg-gray-50'}`}>
+          <input type="radio" checked={value === m} onChange={() => onChange(m)} className="mt-0.5" />
+          <span>
+            <span className="block text-sm font-semibold text-gray-800">{title}</span>
+            <span className="block text-xs text-gray-500">{hint}</span>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function SourcePricesPreview({ prices, form }: { prices: any[]; form: Form }) {
+  if (!prices.length) {
+    return (
+      <div className="text-xs text-orange-600 bg-orange-50 border border-orange-100 rounded-xl px-3 py-2.5">
+        ⚠️ У джерела немає цін для форми {FORM_LABEL[form]}
+      </div>
+    );
+  }
+  return (
+    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+      <div className="text-xs font-semibold text-gray-600 mb-2">Прайс джерела ({prices.length} позицій):</div>
+      <div className="space-y-1 max-h-36 overflow-y-auto">
+        {prices.map((p: any) => (
+          <div key={p.productId} className="flex justify-between text-xs">
+            <span className="text-gray-600">{p.product?.name ?? p.productId}</span>
+            <span className="font-semibold text-gray-800 tabular-nums">{Number(p.price).toFixed(2)} ₴</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ─── CopyPriceModal ───────────────────────────────────────────────────────────
 function CopyPriceModal({ targetClient, form, allClients, onClose }: {
   targetClient: Client; form: Form; allClients: Client[]; onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [sourceClientId, setSourceClientId] = useState('');
+  // За замовчуванням — копія власного прайсу з іншої форми (Ф1 → Ф2 і навпаки)
+  const [sourceClientId, setSourceClientId] = useState(targetClient.id);
+  const [sourceForm, setSourceForm] = useState<Form>(form === 'FORM_1' ? 'FORM_2' : 'FORM_1');
+  const [targetForm, setTargetForm] = useState<Form>(form);
+  const [mode, setMode] = useState<'merge' | 'replace'>('merge');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const { data: sourcePrices = [] } = useQuery({
-    queryKey: ['client-prices', sourceClientId, form],
-    queryFn: () => api.get(`/clients/${sourceClientId}/prices`, { params: { form } }).then(r => r.data),
+    queryKey: ['client-prices', sourceClientId, sourceForm],
+    queryFn: () => api.get(`/clients/${sourceClientId}/prices`, { params: { form: sourceForm } }).then(r => r.data),
     enabled: !!sourceClientId,
   });
 
+  const sameSource = sourceClientId === targetClient.id && sourceForm === targetForm;
+
   const handleCopy = async () => {
-    if (!sourceClientId) return setError('Оберіть клієнта');
-    if (!sourcePrices.length) return setError('У обраного клієнта немає цін');
-    setLoading(true);
+    if (!sourceClientId) return setError('Оберіть, звідки копіювати');
+    if (sameSource) return setError('Джерело і ціль однакові — оберіть іншу форму або іншого клієнта');
+    if (!sourcePrices.length) return setError('У джерела немає цін');
+    setLoading(true); setError('');
     try {
-      await api.patch(`/clients/${targetClient.id}/prices`, {
-        prices: sourcePrices.map((p: any) => ({ productId: p.productId, price: Number(p.price), form })),
+      await api.post('/clients/copy-prices', {
+        sourceClientId, sourceForm, targetClientIds: [targetClient.id], targetForm, mode,
       });
-      queryClient.invalidateQueries({ queryKey: ['client-prices', targetClient.id] });
+      queryClient.invalidateQueries({ queryKey: ['client-prices'] });
       onClose();
     } catch (e: any) {
       setError(e.response?.data?.message || 'Помилка');
     } finally { setLoading(false); }
   };
 
-  const otherClients = allClients.filter(c => c.id !== targetClient.id && c.isActive);
+  const clients = allClients.filter(c => c.isActive || c.id === targetClient.id);
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-        <div className="px-5 py-4 border-b">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-4 border-b shrink-0">
           <h3 className="font-bold text-gray-800">Скопіювати прайс</h3>
-          <p className="text-xs text-gray-400 mt-0.5">Прайс буде скопійовано до <b>{targetClient.name}</b></p>
+          <p className="text-xs text-gray-400 mt-0.5">Весь прайс буде скопійовано до <b>{targetClient.name}</b></p>
         </div>
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto flex-1">
           <div>
-            <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">
-              Скопіювати від клієнта
-            </label>
+            <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Звідки: клієнт</label>
             <select value={sourceClientId} onChange={e => setSourceClientId(e.target.value)}
               className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="">Оберіть клієнта...</option>
-              {otherClients.map(c => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+              {clients.map(c => (
+                <option key={c.id} value={c.id}>{c.id === targetClient.id ? `${c.name} (цей клієнт)` : c.name}</option>
               ))}
             </select>
           </div>
-
-          {sourceClientId && sourcePrices.length > 0 && (
-            <div className="bg-blue-50 border border-blue-100 rounded-xl p-3">
-              <div className="text-xs font-semibold text-blue-600 mb-2">Буде скопійовано ({sourcePrices.length} цін):</div>
-              <div className="space-y-1 max-h-40 overflow-y-auto">
-                {sourcePrices.map((p: any) => (
-                  <div key={p.productId} className="flex justify-between text-xs">
-                    <span className="text-gray-600">{p.product?.name ?? p.productId}</span>
-                    <span className="font-semibold text-gray-800">{Number(p.price).toFixed(2)} ₴</span>
-                  </div>
-                ))}
-              </div>
+          <div className="grid grid-cols-1 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Звідки: форма</label>
+              <FormToggle value={sourceForm} onChange={setSourceForm} />
             </div>
-          )}
-          {sourceClientId && sourcePrices.length === 0 && (
-            <div className="text-xs text-orange-500 bg-orange-50 border border-orange-100 rounded-xl px-3 py-2.5">
-              ⚠️ У цього клієнта немає цін для форми {form === 'FORM_1' ? 'Ф1' : 'Ф2'}
+            <div className="text-center text-gray-300 text-lg leading-none">↓</div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Куди: форма ({targetClient.name})</label>
+              <FormToggle value={targetForm} onChange={setTargetForm} />
             </div>
-          )}
+          </div>
 
+          {sourceClientId && <SourcePricesPreview prices={sourcePrices} form={sourceForm} />}
+          <CopyModeToggle value={mode} onChange={setMode} />
+
+          {sameSource && <div className="text-xs text-orange-600 bg-orange-50 px-3 py-2.5 rounded-xl">Джерело і ціль однакові — змініть форму або клієнта</div>}
           {error && <div className="text-red-500 text-sm bg-red-50 px-3 py-2.5 rounded-xl">⚠️ {error}</div>}
         </div>
-        <div className="px-5 pb-5 flex gap-2">
+        <div className="px-5 pb-5 pt-3 border-t flex gap-2 shrink-0">
           <button onClick={onClose} className="flex-1 border border-gray-200 text-gray-600 text-sm px-4 py-2.5 rounded-xl hover:bg-gray-50">Скасувати</button>
-          <button onClick={handleCopy} disabled={loading || !sourceClientId || !sourcePrices.length}
+          <button onClick={handleCopy} disabled={loading || !sourceClientId || !sourcePrices.length || sameSource}
             className="flex-1 bg-blue-600 text-white text-sm px-4 py-2.5 rounded-xl hover:bg-blue-700 disabled:opacity-50 font-bold">
-            {loading ? 'Копіюю...' : '📋 Скопіювати'}
+            {loading ? 'Копіюю...' : `📋 Скопіювати ${sourcePrices.length || ''} цін`}
           </button>
         </div>
       </div>
@@ -100,6 +158,11 @@ function BulkPriceModal({ allClients, onClose }: {
   allClients: Client[]; onClose: () => void;
 }) {
   const queryClient = useQueryClient();
+  const [bulkMode, setBulkMode] = useState<'single' | 'pricelist'>('single');
+  // режим «весь прайс клієнта»
+  const [sourceClientId, setSourceClientId] = useState('');
+  const [sourceForm, setSourceForm] = useState<Form>('FORM_1');
+  const [copyMode, setCopyMode] = useState<'merge' | 'replace'>('merge');
   const [form, setForm] = useState<Form>('FORM_1');
   const [selectedProductId, setSelectedProductId] = useState('');
   const [newPrice, setNewPrice] = useState('');
@@ -134,7 +197,20 @@ function BulkPriceModal({ allClients, onClose }: {
     return found?.price ? Number(found.price).toFixed(2) : null;
   };
 
-  const activeClients = allClients.filter(c => c.isActive);
+  const { data: sourcePrices = [] } = useQuery({
+    queryKey: ['client-prices', sourceClientId, sourceForm],
+    queryFn: () => api.get(`/clients/${sourceClientId}/prices`, { params: { form: sourceForm } }).then(r => r.data),
+    enabled: bulkMode === 'pricelist' && !!sourceClientId,
+  });
+
+  // Джерело не може бути ціллю для тієї ж форми (Ф1→Ф2 у себе ж — можна)
+  const activeClients = allClients.filter(c => c.isActive &&
+    !(bulkMode === 'pricelist' && c.id === sourceClientId && sourceForm === form));
+
+  useEffect(() => {
+    setSelectedClientIds(prev => prev.filter(id => activeClients.some(c => c.id === id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bulkMode, sourceClientId, sourceForm, form]);
 
   const toggleClient = (id: string) => {
     setSelectedClientIds(prev =>
@@ -149,6 +225,24 @@ function BulkPriceModal({ allClients, onClose }: {
   };
 
   const handleApply = async () => {
+    if (bulkMode === 'pricelist') {
+      if (!sourceClientId) return setError('Оберіть клієнта-джерело');
+      if (!sourcePrices.length) return setError('У джерела немає цін для цієї форми');
+      if (!selectedClientIds.length) return setError('Оберіть хоча б одного клієнта');
+      if (copyMode === 'replace' && !confirm(`Прайс ${selectedClientIds.length} клієнтів (${FORM_LABEL[form]}) буде повністю замінено. Продовжити?`)) return;
+      setLoading(true); setError('');
+      try {
+        await api.post('/clients/copy-prices', {
+          sourceClientId, sourceForm, targetClientIds: selectedClientIds, targetForm: form, mode: copyMode,
+        });
+        queryClient.invalidateQueries({ queryKey: ['client-prices'] });
+        setDone(true);
+        setTimeout(() => onClose(), 1500);
+      } catch (e: any) {
+        setError(e.response?.data?.message || 'Помилка');
+      } finally { setLoading(false); }
+      return;
+    }
     if (!selectedProductId) return setError('Оберіть продукт');
     if (!newPrice || Number(newPrice) <= 0) return setError('Вкажіть ціну');
     if (!selectedClientIds.length) return setError('Оберіть хоча б одного клієнта');
@@ -170,23 +264,51 @@ function BulkPriceModal({ allClients, onClose }: {
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b shrink-0">
-          <h3 className="font-bold text-gray-800">Масова зміна ціни</h3>
-          <p className="text-xs text-gray-400 mt-0.5">Встановити одну ціну одразу кільком клієнтам</p>
-        </div>
-
-        <div className="overflow-y-auto flex-1 p-5 space-y-4">
-          {/* Форма */}
-          <div className="flex rounded-xl border border-gray-200 overflow-hidden text-sm">
-            {([['FORM_1', '🏦 Ф1'], ['FORM_2', '💵 Ф2']] as [Form, string][]).map(([f, label]) => (
-              <button key={f} onClick={() => setForm(f)}
-                className={`flex-1 py-2 font-semibold transition-colors ${form === f ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>
+          <h3 className="font-bold text-gray-800">Масова зміна цін</h3>
+          <p className="text-xs text-gray-400 mt-0.5">
+            {bulkMode === 'single' ? 'Встановити одну ціну одразу кільком клієнтам' : 'Вставити весь прайс одного клієнта обраним клієнтам'}
+          </p>
+          <div className="flex gap-1 mt-3 bg-gray-100 rounded-xl p-1 text-sm">
+            {([['single', 'Одна ціна'], ['pricelist', 'Весь прайс клієнта']] as const).map(([m, label]) => (
+              <button key={m} type="button" onClick={() => { setBulkMode(m); setError(''); }}
+                className={`flex-1 py-1.5 rounded-lg font-semibold transition-colors ${bulkMode === m ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
                 {label}
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="overflow-y-auto flex-1 p-5 space-y-4">
+          {bulkMode === 'pricelist' && (
+            <>
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Звідки: клієнт</label>
+                <select value={sourceClientId} onChange={e => setSourceClientId(e.target.value)}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <option value="">Оберіть клієнта...</option>
+                  {allClients.filter(c => c.isActive).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Звідки: форма</label>
+                <FormToggle value={sourceForm} onChange={setSourceForm} />
+              </div>
+              {sourceClientId && <SourcePricesPreview prices={sourcePrices} form={sourceForm} />}
+            </>
+          )}
+
+          {/* Форма */}
+          <div>
+            {bulkMode === 'pricelist' && (
+              <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Куди: форма</label>
+            )}
+            <FormToggle value={form} onChange={setForm} />
+          </div>
+
+          {bulkMode === 'pricelist' && <CopyModeToggle value={copyMode} onChange={setCopyMode} />}
 
           {/* Продукт і ціна */}
-          <div className="grid grid-cols-2 gap-3">
+          {bulkMode === 'single' && <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Продукт</label>
               <select value={selectedProductId} onChange={e => setSelectedProductId(e.target.value)}
@@ -201,7 +323,7 @@ function BulkPriceModal({ allClients, onClose }: {
                 placeholder="0.00"
                 className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm text-right focus:outline-none focus:ring-2 focus:ring-blue-500" />
             </div>
-          </div>
+          </div>}
 
           {/* Список клієнтів */}
           <div>
@@ -235,7 +357,7 @@ function BulkPriceModal({ allClients, onClose }: {
                       <span className="text-sm font-medium text-gray-700">{client.name}</span>
                     </div>
                     <div className="text-xs text-right">
-                      {selectedProductId ? (
+                      {bulkMode === 'single' && selectedProductId ? (
                         currentPrice
                           ? <span className="text-gray-400">зараз: <b className="text-gray-600">{currentPrice} ₴</b></span>
                           : <span className="text-gray-300">немає ціни</span>
@@ -248,7 +370,15 @@ function BulkPriceModal({ allClients, onClose }: {
           </div>
 
           {/* Прев'ю зміни */}
-          {selectedProductId && newPrice && selectedClientIds.length > 0 && (
+          {bulkMode === 'pricelist' && sourcePrices.length > 0 && selectedClientIds.length > 0 && (
+            <div className={`${copyMode === 'replace' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-green-50 border-green-200 text-green-800'} border rounded-xl p-3 text-sm`}>
+              <b>{sourcePrices.length}</b> цін ({FORM_LABEL[sourceForm]}) від <b>{allClients.find(c => c.id === sourceClientId)?.name}</b> →{' '}
+              {FORM_LABEL[form]} для <b>{selectedClientIds.length}</b> клієнтів
+              {copyMode === 'replace' && <span className="block text-xs mt-1">Інші ціни цих клієнтів у {FORM_LABEL[form]} буде видалено</span>}
+            </div>
+          )}
+
+          {bulkMode === 'single' && selectedProductId && newPrice && selectedClientIds.length > 0 && (
             <div className="bg-green-50 border border-green-200 rounded-xl p-3">
               <div className="text-xs font-semibold text-green-700 mb-1">Буде застосовано:</div>
               <div className="text-sm text-green-800">

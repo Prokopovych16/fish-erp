@@ -8,9 +8,12 @@ import * as fs from 'fs';
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
+  // Реальний IP клієнта за nginx (для обмеження спроб входу)
+  app.set('trust proxy', 'loopback');
+
   const uploadsDir = join(__dirname, '..', 'uploads', 'recipes');
   fs.mkdirSync(uploadsDir, { recursive: true });
-  app.useStaticAssets(join(__dirname, '..', 'uploads'), { prefix: '/uploads' });
+  // /uploads більше не роздається публічно — файли віддає GET /api/uploads/... з JWT
 
   app.setGlobalPrefix('api');
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));

@@ -18,6 +18,7 @@ export class DocumentsService {
         client: true,
         deliveryPoint: true,
         fop: true,
+        carrier: true,
         items: { where: { isExcluded: false }, include: { product: true } },
       },
     });
@@ -105,9 +106,9 @@ export class DocumentsService {
       })
       .join('');
 
-    totalNoVat = Number(totalNoVat.toFixed(2));
-    const totalWithVat = Number((totalNoVat * 1.2).toFixed(2));
-    const vat = Number((totalWithVat - totalNoVat).toFixed(2));
+    totalNoVat = r2(totalNoVat);
+    const totalWithVat = r2(totalNoVat * 1.2);
+    const vat = r2(totalWithVat - totalNoVat);
 
     const html = `
       <!DOCTYPE html>
@@ -409,8 +410,8 @@ export class DocumentsService {
       (orderExt.numberSuffix ?? '');
     const isBazaar = !!(order as any).isBazaar;
     const totalWithoutVat = this.calculateTotal(order.items) as number;
-    const totalWithVat = Number((totalWithoutVat * 1.2).toFixed(2));
-    const vat = Number((totalWithVat - totalWithoutVat).toFixed(2));
+    const totalWithVat = r2(totalWithoutVat * 1.2);
+    const vat = r2(totalWithVat - totalWithoutVat);
 
     const itemsRows = order.items
       .map((item, index) => {
@@ -655,6 +656,12 @@ export class DocumentsService {
   async generateTTN(orderId: string): Promise<Buffer> {
     const order = await this.getOrderData(orderId);
     const company = await this.settings.getAll();
+    // Перевізник: обраний у заявці → за замовчуванням → старі поля налаштувань
+    const orderCarrier = (order as any).carrier as { name: string; edrpou: string | null } | null;
+    const carrier = orderCarrier
+      ?? (await this.prisma.carrier.findFirst({ where: { isDefault: true, isActive: true } }));
+    const carrierName = carrier ? carrier.name : (company.carrierName ?? '');
+    const carrierEdrpou = carrier ? (carrier.edrpou ?? '') : (company.carrierEdrpou ?? '');
     const fop = (order as any).fop as {
       companyName?: string; edrpou?: string; ipn?: string;
       address?: string; phone?: string; director?: string;
@@ -676,8 +683,8 @@ export class DocumentsService {
       String(orderExt.numberForm ?? order.number) +
       (orderExt.numberSuffix ?? '');
     const total = this.calculateTotal(order.items) as number;
-    const vat = total * 0.2;
-    const totalWithVat = Number((total * 1.2).toFixed(2));
+    const totalWithVat = r2(total * 1.2);
+    const vat = r2(totalWithVat - total);
     const totalWeightKg = order.items
       .filter((i) => i.product.unit === 'кг')
       .reduce((s, i) => s + Number(i.actualWeight ?? i.plannedWeight), 0);
@@ -694,7 +701,7 @@ export class DocumentsService {
       .map((item, idx) => {
         const weight = Number(item.actualWeight ?? item.plannedWeight);
         const price = Number(item.pricePerKg ?? 0);
-        const sumWithVat = r2(weight * price) * 1.2;
+        const sumWithVat = r2(r2(weight * price) * 1.2);
         const p = item.product as {
           storageTemp?: string;
           packagingType?: string;
@@ -802,8 +809,8 @@ export class DocumentsService {
             </td>
             <td>
               <span class="sub">Автомобільний перевізник (повне найменування, форма власності та організаційно-правова форма юридичної особи, прізвище, ім'я, по батькові фізичної особи — суб'єкта підприємницької діяльності):</span>
-              <div class="val">${company.carrierName ?? ''}</div>
-              <span class="sub">ЄДРПОУ/ДРФО: ${company.carrierEdrpou ?? ''}</span>
+              <div class="val">${carrierName}</div>
+              <span class="sub">ЄДРПОУ/ДРФО: ${carrierEdrpou}</span>
             </td>
           </tr>
         </table>
@@ -1207,7 +1214,7 @@ export class DocumentsService {
       .map(([name, s]) => {
         const withVat = Number(s.totalWithVat.toFixed(2));
         const noVat = Number(s.totalNoVat.toFixed(2));
-        const vat = Number((withVat - noVat).toFixed(2));
+        const vat = r2(withVat - noVat);
         return `<tr>
       <td style="text-align:left">${name}</td>
       <td>${s.count}</td>
@@ -1287,6 +1294,7 @@ export class DocumentsService {
   // ============================================================
   // АКТ ЗВІРКИ ВЗАЄМНИХ РОЗРАХУНКІВ
   // ============================================================
+  // З клієнтом: клієнт — зліва, ми (продавець) — справа, наші дані — у правому стовпчику.
   async generateReconciliation(data: {
     client: { name: string; edrpou?: string | null; contractNumber?: string | null };
     fop: { companyName?: string | null; director?: string | null; edrpou?: string | null } | null;
@@ -1299,49 +1307,106 @@ export class DocumentsService {
     closingBalance: number;
   }): Promise<Buffer> {
     const settings = await this.settings.getAll();
-    const seller = data.fop?.companyName || (settings as any).companyName || '';
-    const sellerDirector = data.fop?.director || (settings as any).director || '';
-    const buyer = data.client.name;
+    return this.renderReconciliationPdf({
+      ourName: data.fop?.companyName || (settings as any).companyName || '',
+      ourDirector: data.fop?.director || (settings as any).director || '',
+      counterpartyName: data.client.name,
+      ourSide: 'right',
+      contractNumber: data.client.contractNumber,
+      ...data,
+    });
+  }
 
+  // З постачальником: ми (покупець) — зліва, постачальник — справа, наші дані — у лівому стовпчику.
+  async generateSupplierReconciliation(data: {
+    supplier: { name: string; edrpou?: string | null };
+    fop: { companyName?: string | null; director?: string | null } | null;
+    from: string;
+    to: string;
+    openingBalance: number;
+    rows: { date: Date; document: string; debit: number; credit: number }[];
+    turnoverDebit: number;
+    turnoverCredit: number;
+    closingBalance: number;
+  }): Promise<Buffer> {
+    const settings = await this.settings.getAll();
+    return this.renderReconciliationPdf({
+      ourName: data.fop?.companyName || (settings as any).companyName || '',
+      ourDirector: data.fop?.director || (settings as any).director || '',
+      counterpartyName: data.supplier.name,
+      ourSide: 'left',
+      contractNumber: null,
+      ...data,
+    });
+  }
+
+  // Спільний шаблон акту. Рядки, обороти й сальдо — з нашого обліку
+  // (сальдо = Дебет − Кредит: додатне — контрагент винен нам, від'ємне — ми винні контрагенту).
+  // Наш стовпчик заповнюється рядками; стовпчик контрагента — лише дзеркальне сальдо, решта — для його даних.
+  private async renderReconciliationPdf(d: {
+    ourName: string;
+    ourDirector: string;
+    counterpartyName: string;
+    ourSide: 'left' | 'right';
+    contractNumber?: string | null;
+    from: string;
+    to: string;
+    openingBalance: number;
+    rows: { date: Date; document: string; debit: number; credit: number }[];
+    turnoverDebit: number;
+    turnoverCredit: number;
+    closingBalance: number;
+  }): Promise<Buffer> {
     const esc = (s: string) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const money = (v: number) =>
-      v ? v.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/ /g, ' ') : '';
-    const dShort = (d: Date | string) =>
-      new Date(d).toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit', year: '2-digit', timeZone: 'Europe/Kyiv' });
+      v ? v.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/ /g, ' ') : '';
+    const dShort = (dt: Date | string) =>
+      new Date(dt).toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit', year: '2-digit', timeZone: 'Europe/Kyiv' });
     const dLong = (s: string) => new Date(s + 'T12:00:00').toLocaleDateString('uk-UA');
 
-    const periodLabel = `${dLong(data.from)} – ${dLong(data.to)}`;
-    // Сальдо: додатнє = клієнт винен нам (дебет), від'ємне = переплата (кредит)
-    const saldoCells = (v: number) =>
-      `<td class="num">${v > 0 ? money(v) : ''}</td><td class="num">${v < 0 ? money(-v) : ''}</td>`;
-    const saldoCellsMirror = (v: number) =>
-      `<td class="num">${v < 0 ? money(-v) : ''}</td><td class="num">${v > 0 ? money(v) : ''}</td>`;
+    const ours = d.ourName;
+    const theirs = d.counterpartyName;
+    const ourLeft = d.ourSide === 'left';
+    const leftName = ourLeft ? ours : theirs;
+    const rightName = ourLeft ? theirs : ours;
 
-    const rowsHtml = data.rows
-      .map(
-        (r) => `<tr>
-      <td class="c">${dShort(r.date)}</td>
-      <td>${esc(r.document)}</td>
-      <td class="num">${money(r.debit)}</td>
-      <td class="num">${money(r.credit)}</td>
-      <td></td><td></td><td></td><td></td>
-    </tr>`,
-      )
+    // Половина рядка (4 комірки) для нашого / контрагента боку; результат розставляється зліва/справа
+    const place = (ourCells: string, theirCells: string) => (ourLeft ? ourCells + theirCells : theirCells + ourCells);
+    const saldoOur = (v: number) =>
+      `<td class="num">${v > 0 ? money(v) : ''}</td><td class="num">${v < 0 ? money(-v) : ''}</td>`;
+    const saldoTheirs = (v: number) =>
+      `<td class="num">${v < 0 ? money(-v) : ''}</td><td class="num">${v > 0 ? money(v) : ''}</td>`;
+    const empty4 = '<td></td><td></td><td></td><td></td>';
+
+    const periodLabel = `${dLong(d.from)} – ${dLong(d.to)}`;
+
+    const rowsHtml = d.rows
+      .map((r) => {
+        const ourCells = `<td class="c">${dShort(r.date)}</td><td>${esc(r.document)}</td><td class="num">${money(r.debit)}</td><td class="num">${money(r.credit)}</td>`;
+        return `<tr>${place(ourCells, empty4)}</tr>`;
+      })
       .join('');
 
-    const closing = data.closingBalance;
-    // Висновок: обидві сторони (дані клієнта зліва, дані ФОПа справа) — одна й та сама сума з нашого обліку
+    const closing = d.closingBalance;
     const conclusionText =
       closing > 0
-        ? `заборгованість на користь ${esc(seller)}<br>${money(closing)} грн`
+        ? `заборгованість на користь ${esc(ours)}<br>${money(closing)} грн`
         : closing < 0
-          ? `заборгованість на користь ${esc(buyer)}<br>${money(-closing)} грн`
+          ? `заборгованість на користь ${esc(theirs)}<br>${money(-closing)} грн`
           : `заборгованість відсутня`;
     const conclusionBlock = (side: string) =>
-      `<div>За даними ${esc(side)}<br>на ${dLong(data.to)} ${conclusionText}</div>`;
+      `<div>За даними ${esc(side)}<br>на ${dLong(d.to)} ${conclusionText}</div>`;
 
-    const contract = data.client.contractNumber
-      ? `<div class="center">за договором № ${esc(data.client.contractNumber)}</div>`
+    const signBlock = (name: string, director: string) => `<div>
+    <div>Від ${esc(name)}</div>
+    <div class="sign-line"><span class="ln"></span><span class="nm">(${director ? esc(director) : '______________________'})</span></div>
+    <div class="mp">М.П.</div>
+  </div>`;
+    const ourSign = signBlock(ours, d.ourDirector);
+    const theirSign = signBlock(theirs, '');
+
+    const contract = d.contractNumber
+      ? `<div class="center">за договором № ${esc(d.contractNumber)}</div>`
       : '';
 
     const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
@@ -1372,11 +1437,11 @@ export class DocumentsService {
 <h1>АКТ ЗВІРКИ</h1>
 <div class="head">
   <div class="center">взаємних розрахунків за період: ${periodLabel}</div>
-  <div class="center">між ${esc(seller)}</div>
-  <div class="center">і ${esc(buyer)}</div>
+  <div class="center">між ${esc(leftName)}</div>
+  <div class="center">і ${esc(rightName)}</div>
   ${contract}
 </div>
-<p class="intro">Ми, що нижче підписалися, ${esc(seller)}${sellerDirector ? ` в особі ${esc(sellerDirector)}` : ''}, з одного боку, і ${esc(buyer)} ____________________________, з іншого боку, склали даний акт звірки у тому, що стан взаємних розрахунків за даними обліку наступний:</p>
+<p class="intro">Ми, що нижче підписалися, ${esc(ours)}${d.ourDirector ? ` в особі ${esc(d.ourDirector)}` : ''}, з одного боку, і ${esc(theirs)} ____________________________, з іншого боку, склали даний акт звірки у тому, що стан взаємних розрахунків за даними обліку наступний:</p>
 <table>
   <colgroup>
     <col style="width:7%"><col style="width:20%"><col style="width:11.5%"><col style="width:11.5%">
@@ -1384,8 +1449,8 @@ export class DocumentsService {
   </colgroup>
   <thead>
     <tr>
-      <th colspan="4" class="side">За даними ${esc(buyer)}, грн</th>
-      <th colspan="4" class="side">За даними ${esc(seller)}, грн</th>
+      <th colspan="4" class="side">За даними ${esc(leftName)}, грн</th>
+      <th colspan="4" class="side">За даними ${esc(rightName)}, грн</th>
     </tr>
     <tr>
       <th>Дата</th><th>Документ</th><th>Дебет</th><th>Кредит</th>
@@ -1393,37 +1458,27 @@ export class DocumentsService {
     </tr>
   </thead>
   <tbody>
-    <tr class="b">
-      <td colspan="2">Сальдо початкове</td>${saldoCells(data.openingBalance)}
-      <td colspan="2">Сальдо початкове</td>${saldoCellsMirror(data.openingBalance)}
-    </tr>
+    <tr class="b">${place(
+      `<td colspan="2">Сальдо початкове</td>${saldoOur(d.openingBalance)}`,
+      `<td colspan="2">Сальдо початкове</td>${saldoTheirs(d.openingBalance)}`,
+    )}</tr>
     ${rowsHtml}
-    <tr class="b">
-      <td colspan="2">Обороти за період</td>
-      <td class="num">${money(data.turnoverDebit)}</td><td class="num">${money(data.turnoverCredit)}</td>
-      <td colspan="2">Обороти за період</td><td></td><td></td>
-    </tr>
-    <tr class="b">
-      <td colspan="2">Сальдо кінцеве</td>${saldoCells(closing)}
-      <td colspan="2">Сальдо кінцеве</td>${saldoCellsMirror(closing)}
-    </tr>
+    <tr class="b">${place(
+      `<td colspan="2">Обороти за період</td><td class="num">${money(d.turnoverDebit)}</td><td class="num">${money(d.turnoverCredit)}</td>`,
+      `<td colspan="2">Обороти за період</td><td></td><td></td>`,
+    )}</tr>
+    <tr class="b">${place(
+      `<td colspan="2">Сальдо кінцеве</td>${saldoOur(closing)}`,
+      `<td colspan="2">Сальдо кінцеве</td>${saldoTheirs(closing)}`,
+    )}</tr>
   </tbody>
 </table>
 <div class="result">
-  ${conclusionBlock(buyer)}
-  ${conclusionBlock(seller)}
+  ${conclusionBlock(leftName)}
+  ${conclusionBlock(rightName)}
 </div>
 <div class="signs">
-  <div>
-    <div>Від ${esc(buyer)}</div>
-    <div class="sign-line"><span class="ln"></span><span class="nm">(______________________)</span></div>
-    <div class="mp">М.П.</div>
-  </div>
-  <div>
-    <div>Від ${esc(seller)}</div>
-    <div class="sign-line"><span class="ln"></span><span class="nm">(${sellerDirector ? esc(sellerDirector) : '______________________'})</span></div>
-    <div class="mp">М.П.</div>
-  </div>
+  ${place(ourSign, theirSign)}
 </div>
 </body></html>`;
 
@@ -1445,6 +1500,8 @@ export class DocumentsService {
     grandVat: number;
     from: string;
     to: string;
+    fop?: { name: string; companyName: string } | null;
+    noFop?: boolean;
   }): Promise<Buffer> {
     const rows = data.rows
       .map(
@@ -1478,7 +1535,7 @@ export class DocumentsService {
       .map(([name, s]) => {
         const withVat = Number(s.totalWithVat.toFixed(2));
         const noVat = Number(s.totalNoVat.toFixed(2));
-        const vat = Number((withVat - noVat).toFixed(2));
+        const vat = r2(withVat - noVat);
         return `<tr>
       <td style="text-align:left">${name}</td>
       <td>${s.count}</td>
@@ -1504,7 +1561,7 @@ export class DocumentsService {
   .summary-footer td { font-weight: bold; background: #fff3e0; border-top: 2px solid #e65100; }
 </style></head><body>
 <h2>Реєстр надходжень від постачальників</h2>
-<p class="subtitle">Період: ${periodFrom} — ${periodTo} · ${data.rows.length} накладних</p>
+<p class="subtitle">${data.fop ? `${data.fop.companyName || data.fop.name} · ` : data.noFop ? 'Без ФОПа · ' : ''}Період: ${periodFrom} — ${periodTo} · ${data.rows.length} накладних</p>
 <table>
   <thead>
     <tr>

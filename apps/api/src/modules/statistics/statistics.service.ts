@@ -1,3 +1,4 @@
+import { isForm1OnlyRole } from '../auth/roles.decorator';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma.service';
 import { OrderStatus, Form, UserRole } from '@prisma/client';
@@ -18,7 +19,7 @@ export class StatisticsService {
       deletedAt: null,
     };
 
-    if (userRole === UserRole.INSPECTOR) {
+    if (isForm1OnlyRole(userRole)) {
       where.form = Form.FORM_1;
     } else if (form) {
       where.form = form;
@@ -70,11 +71,13 @@ export class StatisticsService {
       return sum + order.items.reduce((s, item) => s + this.calcItemRevenue(item), 0);
     }, 0);
 
-    const revenueByForm = await this.getRevenueByForm(from, to);
+    const revenueByForm = await this.getRevenueByForm(from, to, form);
+    const formOnly = form ? { form } : {};
 
     const activeOrders = await this.prisma.order.count({
       where: {
         deletedAt: null,
+        ...formOnly,
         status: { in: [OrderStatus.PENDING, OrderStatus.IN_PROGRESS] },
       },
     });
@@ -85,6 +88,7 @@ export class StatisticsService {
       where: {
         status: OrderStatus.DONE,
         deletedAt: null,
+        ...formOnly,
         completedAt: { gte: today },
       },
     });
@@ -93,7 +97,7 @@ export class StatisticsService {
       where: { isActive: true },
       include: {
         stockItems: {
-          where: { quantity: { gt: 0 } },
+          where: { quantity: { gt: 0 }, ...formOnly },
           include: { product: true },
           orderBy: { arrivedAt: 'desc' },
         },
@@ -104,7 +108,7 @@ export class StatisticsService {
     const ordersChart = await this.getOrdersChart(from, to, form);
 
     const lastOrders = await this.prisma.order.findMany({
-      where: { status: OrderStatus.DONE, deletedAt: null },
+      where: { status: OrderStatus.DONE, deletedAt: null, ...formOnly },
       include: { client: true, items: { where: { isExcluded: false }, include: { product: true } } },
       orderBy: { completedAt: 'desc' },
       take: 5,
@@ -126,10 +130,11 @@ export class StatisticsService {
   // ============================================================
   // ФІНАНСИ — виручка по формах
   // ============================================================
-  async getRevenueByForm(from?: string, to?: string) {
+  // onlyForm — рахуємо лише одну форму (інспектор бачить тільки Ф1, Ф2 = 0)
+  async getRevenueByForm(from?: string, to?: string, onlyForm?: Form) {
     const results: Record<string, number> = { FORM_1: 0, FORM_2: 0, total: 0 };
 
-    for (const form of [Form.FORM_1, Form.FORM_2]) {
+    for (const form of onlyForm ? [onlyForm] : [Form.FORM_1, Form.FORM_2]) {
       const where = this.buildWhereFilter(from, to, form);
       const orders = await this.prisma.order.findMany({
         where,
@@ -385,7 +390,7 @@ export class StatisticsService {
   // ============================================================
   // ПРАЦІВНИКИ — продуктивність
   // ============================================================
-  async getWorkersStats(from?: string, to?: string) {
+  async getWorkersStats(from?: string, to?: string, form?: Form) {
     const workerDateRange = from || to ? {
       ...(from && { gte: new Date(from) }),
       ...(to && { lte: new Date(to) }),
@@ -398,7 +403,7 @@ export class StatisticsService {
     } : {};
 
     const orders = await this.prisma.order.findMany({
-      where: { status: OrderStatus.DONE, deletedAt: null, ...dateFilter },
+      where: { status: OrderStatus.DONE, deletedAt: null, ...dateFilter, ...(form && { form }) },
       include: {
         assignedTo: { select: { id: true, name: true } },
         items: { where: { isExcluded: false }, include: { product: true } },
@@ -447,11 +452,15 @@ export class StatisticsService {
     return Object.values(workerMap).sort((a, b) => b.ordersCount - a.ordersCount);
   }
 
-  async getProduction(from: string, to: string) {
-    const calcs = await this.prisma.productionCalc.findMany({
+  // form1Only — лише калькуляції, де вся сировина і вся продукція у Ф1
+  async getProduction(from: string, to: string, form1Only = false) {
+    const allCalcs = await this.prisma.productionCalc.findMany({
       where: { createdAt: { gte: new Date(from), lte: new Date(to) } },
       include: { inputs: true, outputs: true },
     });
+    const calcs = form1Only
+      ? allCalcs.filter((c) => [...c.inputs, ...c.outputs].every((x) => x.form === Form.FORM_1))
+      : allCalcs;
 
     const totalBatches = calcs.length;
     const avgYield =

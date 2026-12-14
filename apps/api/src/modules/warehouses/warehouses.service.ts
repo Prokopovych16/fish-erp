@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma.service';
 import { CreateWarehouseDto } from './dto/create-warehouse.dto';
@@ -49,12 +50,12 @@ export class WarehousesService {
     });
   }
 
-  async getAllStock() {
+  async getAllStock(form1Only = false) {
     return this.prisma.warehouse.findMany({
       where: { isActive: true },
       include: {
         stockItems: {
-          where: { quantity: { gt: 0 } }, // ← тільки позитивні залишки
+          where: { quantity: { gt: 0 }, ...(form1Only && { form: Form.FORM_1 }) }, // ← тільки позитивні залишки
           include: { product: true, supplier: true },
           orderBy: { arrivedAt: 'desc' },
         },
@@ -62,10 +63,10 @@ export class WarehousesService {
     });
   }
 
-  async getStock(warehouseId: string) {
+  async getStock(warehouseId: string, form1Only = false) {
     await this.findOneOrFail(warehouseId);
     return this.prisma.stockItem.findMany({
-      where: { warehouseId },
+      where: { warehouseId, ...(form1Only && { form: Form.FORM_1 }) },
       include: { product: true, supplier: true },
       orderBy: { arrivedAt: 'desc' },
     });
@@ -88,7 +89,8 @@ export class WarehousesService {
     });
   }
 
-  async createMovement(dto: StockMovementDto, userId: string) {
+  async createMovement(dto: StockMovementDto, userId: string, form1Only = false) {
+    if (form1Only && dto.form !== Form.FORM_1) throw new ForbiddenException('Недостатньо прав');
     if (dto.type === MovementType.ADJUSTMENT && !dto.note) {
       throw new BadRequestException("Для ревізії обов'язковий коментар");
     }
@@ -122,6 +124,7 @@ export class WarehousesService {
           warehouseId: dto.warehouseId,
           productId: dto.productId,
           quantity: { gt: 0 },
+          ...(form1Only && { form: Form.FORM_1 }),
         },
         orderBy: { arrivedAt: 'asc' }, // FIFO — найстаріша партія першою
       });
@@ -226,6 +229,7 @@ export class WarehousesService {
             warehouseId: dto.warehouseId,
             productId: dto.productId,
             quantity: { gt: 0 },
+            ...(form1Only && { form: Form.FORM_1 }),
           },
           orderBy: { arrivedAt: 'asc' },
         });
@@ -251,12 +255,13 @@ export class WarehousesService {
     });
   }
 
-  async getMovements(warehouseId?: string, productId?: string, type?: string) {
+  async getMovements(warehouseId?: string, productId?: string, type?: string, form1Only = false) {
     return this.prisma.stockMovement.findMany({
       where: {
         ...(warehouseId && { warehouseId }),
         ...(productId && { productId }),
         ...(type && { type: type as any }),
+        ...(form1Only && { form: Form.FORM_1 }),
       },
       include: {
         warehouse: true,
@@ -268,13 +273,80 @@ export class WarehousesService {
     });
   }
 
+  // Рухи з пагінацією на рівні БД (skip/take) — для вкладок «Надходження» та «Рухи».
+  // Усі фільтри застосовуються в запиті, тому нічого не губиться після N записів.
+  async getMovementsPage(params: {
+    page?: number; limit?: number;
+    type?: string; warehouseId?: string; warehouseType?: string;
+    form?: string; search?: string; from?: string; to?: string;
+    form1Only?: boolean;
+  }) {
+    const page = Math.max(1, Number(params.page) || 1);
+    const limit = Math.min(200, Math.max(1, Number(params.limit) || 50));
+    const MOVEMENT_TYPES = ['IN', 'OUT', 'TRANSFER', 'PRODUCTION', 'ADJUSTMENT'];
+    const WAREHOUSE_TYPES = ['RAW_MATERIAL', 'IN_PRODUCTION', 'FINISHED_GOODS', 'FRIDGE', 'SUPPLIES'];
+
+    const where: any = {};
+    if (params.type && MOVEMENT_TYPES.includes(params.type)) where.type = params.type;
+    if (params.warehouseId) where.warehouseId = params.warehouseId;
+    if (params.warehouseType && WAREHOUSE_TYPES.includes(params.warehouseType)) {
+      where.warehouse = { type: params.warehouseType };
+    }
+    if (params.form1Only) where.form = Form.FORM_1;
+    else if (params.form === Form.FORM_1 || params.form === Form.FORM_2) where.form = params.form;
+    if (params.from || params.to) {
+      where.createdAt = {
+        ...(params.from && { gte: new Date(params.from) }),
+        ...(params.to && { lte: new Date(new Date(params.to).setHours(23, 59, 59, 999)) }),
+      };
+    }
+    const q = params.search?.trim();
+    if (q) {
+      where.OR = [
+        { product: { name: { contains: q, mode: 'insensitive' } } },
+        { supplier: { name: { contains: q, mode: 'insensitive' } } },
+        { note: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
+    const [total, data, sums] = await this.prisma.$transaction([
+      this.prisma.stockMovement.count({ where }),
+      this.prisma.stockMovement.findMany({
+        where,
+        include: {
+          warehouse: { select: { id: true, name: true, type: true } },
+          product: { select: { id: true, name: true, unit: true } },
+          supplier: { select: { id: true, name: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.stockMovement.aggregate({ where, _sum: { quantity: true } }),
+    ]);
+
+    return {
+      data,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      totalQuantity: Number(sums._sum.quantity ?? 0),
+    };
+  }
+
   async updateStockItem(id: string, dto: {
     supplierId?: string | null;
     pricePerKg?: number | null;
     arrivedAt?: string;
     quantity?: number;
     note?: string | null;
-  }) {
+  }, form1Only = false) {
+    if (form1Only) {
+      const item = await this.prisma.stockItem.findUnique({ where: { id }, select: { form: true } });
+      if (!item) throw new NotFoundException('Партію не знайдено');
+      if (item.form !== Form.FORM_1) throw new ForbiddenException('Недостатньо прав');
+    }
     return this.prisma.stockItem.update({
       where: { id },
       data: {
@@ -310,7 +382,17 @@ export class WarehousesService {
     }[];
     note?: string;
     calcId?: string;
-  }) {
+  }, form1Only = false) {
+    // Інспектор: уся сировина (включно з конкретними партіями) і вся продукція — лише Форма 1
+    if (form1Only) {
+      const lines = [...dto.inputs, ...dto.outputs];
+      if (lines.some((l) => l.form !== Form.FORM_1)) throw new ForbiddenException('Недостатньо прав');
+      const itemIds = dto.inputs.map((i) => i.stockItemId).filter((x): x is string => !!x);
+      if (itemIds.length) {
+        const nonF1 = await this.prisma.stockItem.count({ where: { id: { in: itemIds }, form: { not: Form.FORM_1 } } });
+        if (nonF1 > 0) throw new ForbiddenException('Недостатньо прав');
+      }
+    }
     const finishedWarehouse = await this.prisma.warehouse.findFirst({
       where: { type: 'FINISHED_GOODS', isActive: true },
     });

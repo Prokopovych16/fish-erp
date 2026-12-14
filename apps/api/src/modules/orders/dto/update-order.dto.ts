@@ -89,6 +89,10 @@ export class UpdateOrderDto {
   fopId?: string | null;
 
   @IsOptional()
+  @IsString()
+  carrierId?: string | null;
+
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => UpdateOrderItemDto)

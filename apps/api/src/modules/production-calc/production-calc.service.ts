@@ -90,11 +90,26 @@ export class ProductionCalcService {
     });
   }
 
-  async findAll() {
-    return await this.prisma.productionCalc.findMany({
+  // form1Only (інспектор) — лише калькуляції, де вся сировина і вся продукція у Ф1
+  async findAll(form1Only = false) {
+    const calcs = await this.prisma.productionCalc.findMany({
       include: { inputs: true, outputs: true },
       orderBy: { createdAt: 'desc' },
     });
+    return form1Only ? calcs.filter((c) => [...c.inputs, ...c.outputs].every((x) => x.form === 'FORM_1')) : calcs;
+  }
+
+  // Чи калькуляція повністю у Формі 1 (за id калькуляції або id рядка продукції)
+  async isForm1(ref: { calcId?: string; outputId?: string }) {
+    let calcId = ref.calcId;
+    if (ref.outputId) {
+      const out = await this.prisma.productionCalcOutput.findUnique({ where: { id: ref.outputId }, select: { calcId: true } });
+      if (!out) throw new NotFoundException('Запис не знайдено');
+      calcId = out.calcId;
+    }
+    const calc = await this.prisma.productionCalc.findUnique({ where: { id: calcId! }, include: { inputs: true, outputs: true } });
+    if (!calc) throw new NotFoundException('Калькуляцію не знайдено');
+    return [...calc.inputs, ...calc.outputs].every((x) => x.form === 'FORM_1');
   }
 
   async updateMarkup(outputId: string, markupPct: number) {

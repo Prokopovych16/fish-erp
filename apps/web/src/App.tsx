@@ -69,7 +69,7 @@ export default function App() {
         {/* Повноекранний борд для ТВ — без бічного меню */}
         <Route
           path="/board/tasks"
-          element={<PrivateRoute><TaskBoardPage /></PrivateRoute>}
+          element={<PrivateRoute><RoleRoute roles={['ADMIN', 'WORKER', 'INSPECTOR']}><TaskBoardPage /></RoleRoute></PrivateRoute>}
         />
 
         <Route
